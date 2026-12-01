@@ -191,6 +191,12 @@ pub struct IssueView {
     /// What the app measured of the screen lock when the item has no local value to show on rows:
     /// "Your settings now: …".
     pub lock_now: Option<String>,
+    /// The id of the control the item is about, when the gateway text names one.
+    pub control: Option<String>,
+    /// When access ends if the item stays unfixed: the earliest end that the text allows.
+    pub deadline: Option<OffsetDateTime>,
+    /// The grace period of the control in the manifest the app holds.
+    pub grace: Option<Duration>,
 }
 
 /// Three short rows of one item, so that an old company verdict does not read as the state of the
@@ -201,6 +207,11 @@ pub struct DeviceRows {
     pub now: String,
     /// "Required: <requirement>"
     pub required: String,
+    /// The parts of the two rows above, for a layout that puts them in columns: the value on this
+    /// computer, the time it was checked, and the requirement.
+    pub now_value: String,
+    pub now_checked: String,
+    pub required_value: String,
     /// What the company said: "Company check: rejected <time>", or the grace that runs.
     pub company: Option<String>,
     /// How the time of the screen lock adds up, when the app measured its parts on a Mac. It is
@@ -827,6 +838,9 @@ pub fn issue_view_on_device(
             action,
             rows: None,
             lock_now: None,
+            control: None,
+            deadline: None,
+            grace: None,
         }
     };
     let Some(answer) = split_answer(&issue.message) else {
@@ -870,6 +884,10 @@ pub fn issue_view_on_device(
             (shown.title, shown.note)
         }
     };
+    let control = subject.map(|s| s.id.to_owned());
+    let grace = subject
+        .and_then(|s| device.manifest?.body().control(s.id))
+        .and_then(|control| control.grace.min_duration());
     let Some((subject, local)) = subject.and_then(|s| Some((s, device.value(s.id)?))) else {
         // No local value, but a fresh measurement: say what the settings are now.
         let lock_now = subject.and_then(|s| device.lock_line(w, s.id, None));
@@ -888,6 +906,9 @@ pub fn issue_view_on_device(
             action: raise.map(IssueAction::SetMinLength).or(action),
             rows: None,
             lock_now,
+            control,
+            deadline,
+            grace,
         };
     };
     // Fixed: the device value is newer than the answer and meets the requirement of the manifest the
@@ -896,6 +917,15 @@ pub fn issue_view_on_device(
     let judged = device.judged(subject.id, &local.value);
     let fixed = at.is_some_and(|answered| local.at > answered)
         && judged.as_ref().is_some_and(|(_, met)| *met);
+    let now_value = crate::rejection::measured_value(w, subject.id, &local.value);
+    let now_checked = when(local.at);
+    // A judged item shows the requirement of the manifest. Otherwise the requirement shows as the
+    // gateway printed it.
+    let required_value = match (&judged, subject.required) {
+        (Some((required, _)), _) => crate::rejection::requirement_text(w, subject.id, required),
+        (None, Some(printed)) => printed.to_owned(),
+        (None, None) => crate::rejection::requirement_sentence(w, subject.id),
+    };
     let company = at.map(|at| match answer.span {
         Some(_) => (words.company_answered)(&when(at)),
         None => (words.company_rejected)(&when(at)),
@@ -917,28 +947,23 @@ pub fn issue_view_on_device(
             raise.map(IssueAction::SetMinLength).or(action)
         },
         rows: Some(DeviceRows {
-            now: {
-                let value = crate::rejection::measured_value(w, subject.id, &local.value);
-                if local.read_now {
-                    (words.now_read_here)(&value)
-                } else {
-                    (words.now_on_device)(&value, &when(local.at))
-                }
+            now: if local.read_now {
+                (words.now_read_here)(&now_value)
+            } else {
+                (words.now_on_device)(&now_value, &now_checked)
             },
-            // A judged item shows the requirement of the manifest. Otherwise the requirement shows as
-            // the gateway printed it.
             lock_sum: device.lock_line(w, subject.id, Some(&local.value)),
-            required: (words.required_row)(&match (&judged, subject.required) {
-                (Some((required, _)), _) => {
-                    crate::rejection::requirement_text(w, subject.id, required)
-                }
-                (None, Some(printed)) => printed.to_owned(),
-                (None, None) => crate::rejection::requirement_sentence(w, subject.id),
-            }),
+            required: (words.required_row)(&required_value),
+            now_value,
+            now_checked,
+            required_value,
             company,
             fixed,
         }),
         lock_now: None,
+        control,
+        deadline: deadline.filter(|_| !fixed),
+        grace,
     }
 }
 

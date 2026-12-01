@@ -388,6 +388,12 @@ pub struct IssueWords {
     /// The company row of an answer that lets access run on for a while.
     pub company_answered: fn(&str) -> String,
     pub fixed_waiting: &'static str,
+    /// The pill of an item that still needs a fix.
+    pub to_fix: &'static str,
+    /// The two column labels of an item card, and the time of the check under its value.
+    pub now_label: &'static str,
+    pub required_label: &'static str,
+    pub checked_at: fn(&str) -> String,
     /// The heading when every item waits only for the company check.
     pub fixes_wait: &'static str,
     pub could_not_be_read: fn(&str) -> String,
@@ -1026,6 +1032,9 @@ pub(crate) mod wording_checks {
             (EN.issue.not_checked_yet, CS.issue.not_checked_yet),
             (EN.issue.press_check_now, CS.issue.press_check_now),
             (EN.issue.fixed_waiting, CS.issue.fixed_waiting),
+            (EN.issue.to_fix, CS.issue.to_fix),
+            (EN.issue.now_label, CS.issue.now_label),
+            (EN.issue.required_label, CS.issue.required_label),
             (EN.issue.fixes_wait, CS.issue.fixes_wait),
             (EN.issue.five_minutes_or_less, CS.issue.five_minutes_or_less),
             (EN.issue.install_job, CS.issue.install_job),
@@ -1275,6 +1284,11 @@ pub(crate) mod wording_checks {
             (EN.issue.now_read_here)("x"),
             (CS.issue.now_read_here)("x"),
             "IssueWords::now_read_here"
+        );
+        assert_ne!(
+            (EN.issue.checked_at)("x"),
+            (CS.issue.checked_at)("x"),
+            "IssueWords::checked_at"
         );
         assert_ne!(
             (EN.issue.required_row)("x"),

@@ -801,6 +801,152 @@ pub fn terminal_drawer_with(
         })
 }
 
+gpui_kit_assets::icon_assets!(
+    CardIcons,
+    [KeyRound, Lock, ShieldCheck, ShieldAlert, Timer, Wifi]
+);
+
+/// The icons of the apps: the default Lucide set of the component library, and the few more that
+/// the cards of the status screen use.
+#[derive(Clone, Copy, Default)]
+pub struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = CardIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit_assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit_assets::Assets.list(path)?;
+        paths.extend(CardIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+/// A card of the status screen: white on the page, a thin rule, rounded.
+pub fn card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p(px(16.))
+        .rounded(px(12.))
+        .bg(rgb(0xffffff))
+        .border_1()
+        .border_color(rgb(RULE))
+}
+
+/// The page behind the cards.
+pub const CARD_PAGE: u32 = 0xf3f1ec;
+pub const RING_PASS: u32 = 0x2e7d4f;
+pub const RING_FIX: u32 = 0xc77a14;
+pub const RING_TRACK: u32 = 0xdad6cd;
+const RING_SIZE: f32 = 64.;
+const RING_WIDTH: f32 = 7.;
+const RING_GAP_DEGREES: f32 = 12.;
+
+/// The start and the end angle, in degrees from three o'clock and clockwise, of each of `count`
+/// segments of a ring that starts at twelve o'clock. A gap separates two segments; a ring of one
+/// segment is whole, so it comes as two halves without a gap.
+pub fn ring_arcs(count: usize) -> Vec<(f32, f32)> {
+    let (count, gap) = match count {
+        0 => return Vec::new(),
+        1 => (2, 0.),
+        n => (n, RING_GAP_DEGREES),
+    };
+    let share = 360. / count as f32;
+    (0..count)
+        .map(|index| {
+            let start = -90. + share * index as f32 + gap / 2.;
+            (start, start + share - gap)
+        })
+        .collect()
+}
+
+/// A ring of coloured segments with `centre` in the middle: one segment per judged rule.
+pub fn status_ring(colors: Vec<u32>, centre: impl IntoElement) -> Div {
+    // One colour in a ring of one segment fills both halves.
+    let colors: Vec<u32> = if colors.len() == 1 {
+        vec![colors[0]; 2]
+    } else {
+        colors
+    };
+    let arcs = ring_arcs(colors.len());
+    div()
+        .relative()
+        .flex_none()
+        .w(px(RING_SIZE))
+        .h(px(RING_SIZE))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let middle = bounds.center();
+                    let radius = RING_SIZE / 2. - RING_WIDTH / 2.;
+                    let at = |degrees: f32| {
+                        let angle = degrees.to_radians();
+                        point(
+                            middle.x + px(radius * angle.cos()),
+                            middle.y + px(radius * angle.sin()),
+                        )
+                    };
+                    for ((start, end), color) in arcs.iter().zip(&colors) {
+                        let mut path = PathBuilder::stroke(px(RING_WIDTH));
+                        path.move_to(at(*start));
+                        path.arc_to(
+                            point(px(radius), px(radius)),
+                            px(0.),
+                            end - start > 180.,
+                            true,
+                            at(*end),
+                        );
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, Hsla::from(rgb(*color)));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(RING_SIZE))
+            .h(px(RING_SIZE)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(RING_SIZE))
+                .h(px(RING_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(centre),
+        )
+}
+
+/// A thin bar that is `fraction` full. Amber, and red under a tenth.
+pub fn time_bar(fraction: f32) -> Div {
+    let fraction = fraction.clamp(0., 1.);
+    div()
+        .w_full()
+        .h(px(4.))
+        .rounded(px(2.))
+        .bg(rgb(RING_TRACK))
+        .child(
+            div()
+                .h_full()
+                .w(relative(fraction))
+                .rounded(px(2.))
+                .bg(rgb(if fraction < 0.1 { BAD } else { RING_FIX })),
+        )
+}
+
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
     Theme::change(ThemeMode::Light, None, cx);
@@ -952,7 +1098,7 @@ pub fn launch<V: Render + 'static>(
     create: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) {
     let app = gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(AppAssets)
         .with_quit_mode(QUIT_MODE);
     app.on_open_urls(open_urls);
     app.run(move |cx| {
@@ -994,7 +1140,7 @@ pub fn snapshot<V: Render + 'static>(
     use std::sync::Arc;
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui_apple::AppleTextSystem::new()),
-        Arc::new(gpui_kit_assets::Assets),
+        Arc::new(AppAssets),
         gpui_platform::current_headless_renderer,
     );
     cx.update(init);
@@ -1024,7 +1170,7 @@ pub fn snapshot<V: Render + 'static>(
 mod tests {
     use super::{
         CheckOutcome, CheckPrompt, SIDEBAR_MIN, SIDEBAR_WIDTH, app_menu, check_outcome,
-        check_prompt, exit_line, may_check_now, sidebar_max_for,
+        check_prompt, exit_line, may_check_now, ring_arcs, sidebar_max_for,
     };
     use crate::update::{CheckError, UpdateState};
     use crate::words::{CS, EN};
@@ -1218,6 +1364,17 @@ mod tests {
         assert_eq!(exit_line(&CS, &log(End::NotStarted, None)), "Nespuštěno");
         // A command that still runs has no last line.
         assert_eq!(exit_line(&EN, &log(End::Running, None)), "");
+    }
+
+    #[test]
+    fn a_ring_of_one_segment_is_whole_and_more_segments_leave_gaps() {
+        let whole = ring_arcs(1);
+        assert_eq!(whole.len(), 2);
+        assert_eq!(whole[0].1, whole[1].0);
+        let six = ring_arcs(6);
+        assert_eq!(six.len(), 6);
+        assert!(six.windows(2).all(|pair| pair[1].0 - pair[0].1 > 0.));
+        assert!(ring_arcs(0).is_empty());
     }
 
     #[test]

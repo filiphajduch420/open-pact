@@ -398,6 +398,10 @@ pub const WORDS: Words = Words {
         company_rejected: |when: &str| format!("Company check: rejected {when}"),
         company_answered: |when: &str| format!("Company check: answered {when}"),
         fixed_waiting: "Fixed, waiting for the company check",
+        to_fix: "To fix",
+        now_label: "Now on this computer",
+        required_label: "Required",
+        checked_at: |when: &str| format!("checked {when}"),
         fixes_wait: "Fixes wait for the company check",
         could_not_be_read: |name: &str| format!("The app could not check {name}"),
         finding: |name: &str, value: &str, required: &str| {

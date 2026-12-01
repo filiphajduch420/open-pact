@@ -437,6 +437,105 @@ pub fn manifest() -> open_pact_core::Manifest {
         .expect("a fictional manifest")
 }
 
+/// The manifest of the card pictures: six rules, so a ring of six segments, and the screen lock
+/// asks for five minutes.
+pub fn manifest_card() -> open_pact_core::Manifest {
+    let controls = [
+        manifest_control(
+            "password_min_length",
+            "{ integer = { min = 0, max = 2147483647 } }",
+            "{ min = 10 }",
+        ),
+        manifest_control(
+            "screen_lock",
+            r#"["le_5min", "le_15min", "gt_15min", "none", "unknown"]"#,
+            r#"["le_5min"]"#,
+        ),
+        manifest_control(
+            "antimalware_signature_age_days",
+            "{ integer = { min = 0, max = 3650 } }",
+            "{ max = 3 }",
+        ),
+        manifest_control(
+            "disk_encryption",
+            r#"["full", "partial", "none", "unknown"]"#,
+            r#"["full"]"#,
+        ),
+        manifest_control("firewall", r#"["on", "off", "unknown"]"#, r#""on""#),
+        manifest_control(
+            "log_cleared",
+            "{ timestamp = true, nullable = true }",
+            r#""null""#,
+        ),
+    ]
+    .concat();
+    open_pact_core::Manifest::parse(manifest_text(&controls).as_bytes())
+        .expect("a fictional manifest")
+}
+
+/// Two items to fix of six rules, the company agrees with the manifest, access ends in 14 hours.
+pub fn report_card_fix() -> Report {
+    let mut report = online();
+    report.limitations = Vec::new();
+    report.last_claim = Some(ClaimEvidence {
+        sent_at: Some("2026-11-16T10:53:00Z".into()),
+        response_at: "2026-11-16T10:53:00Z".into(),
+        response: "accepted".into(),
+        warnings: Vec::new(),
+        reasons: Vec::new(),
+        manifest: None,
+        os: None,
+        results: BTreeMap::from([
+            ("password_min_length".into(), ControlValue::Integer(4)),
+            ("screen_lock".into(), ControlValue::Text("le_15min".into())),
+        ]),
+    });
+    let finding = |text: &str, fix: &str| {
+        issue(
+            Urgency::Action,
+            text,
+            fix,
+            None,
+            "about 2026-11-17T05:53:00Z (gateway said 'access ends in 19h' at 2026-11-16T10:53:00Z)",
+        )
+    };
+    report.issues = vec![
+        finding(
+            "Gateway at 2026-11-16T10:53:00Z: password_min_length = 4, >= 10 required, access ends in 19h",
+            "Ask IT to push a password policy with a minimum length, then run the check again.",
+        ),
+        finding(
+            "Gateway at 2026-11-16T10:53:00Z: screen_lock = le_15min, le_5min required, access ends in 19h",
+            "Display turns off after 5 min, then the password is required after 5 min more.",
+        ),
+    ];
+    report.schedule.job = "installed and current; OS checked now".into();
+    report.schedule.vpn = "reachable".into();
+    report
+}
+
+/// Everything in order, the company agrees with the manifest.
+pub fn report_card_good() -> Report {
+    let mut report = online();
+    report.limitations = Vec::new();
+    report.verdict = Verdict::NoKnownProblem;
+    report.exit_code = 0;
+    report.issues = Vec::new();
+    report.last_claim = Some(ClaimEvidence {
+        sent_at: Some("2026-11-16T10:53:00Z".into()),
+        response_at: "2026-11-16T10:53:00Z".into(),
+        response: "accepted".into(),
+        warnings: Vec::new(),
+        reasons: Vec::new(),
+        manifest: None,
+        os: None,
+        results: BTreeMap::new(),
+    });
+    report.schedule.job = "installed and current; OS checked now".into();
+    report.schedule.vpn = "reachable".into();
+    report
+}
+
 /// Only the failed VPN probe.
 pub fn report_vpn_only() -> Report {
     let mut report = online();
@@ -715,6 +814,9 @@ mod tests {
         report_good();
         report_approved_without_claim();
         report_needs_action();
+        report_card_fix();
+        report_card_good();
+        manifest_card();
         report_vpn_only();
         report_with_update(None);
         denied_check();

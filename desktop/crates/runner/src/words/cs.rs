@@ -423,6 +423,10 @@ pub const WORDS: Words = Words {
         company_rejected: |when: &str| format!("Kontrola firmy: odmítnuto {when}"),
         company_answered: |when: &str| format!("Kontrola firmy: odpověď {when}"),
         fixed_waiting: "Opraveno, čeká na kontrolu firmy",
+        to_fix: "K opravě",
+        now_label: "Teď na počítači",
+        required_label: "Firma vyžaduje",
+        checked_at: |when: &str| format!("zkontrolováno {when}"),
         fixes_wait: "Opravy čekají na kontrolu firmy",
         could_not_be_read: |name: &str| format!("Aplikace nemohla zkontrolovat: {name}"),
         finding: |name: &str, value: &str, required: &str| {

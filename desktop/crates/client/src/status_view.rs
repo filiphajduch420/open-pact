@@ -1,0 +1,697 @@
+//! The status screen as cards: a hero card with a ring, the time to fix, one card per item to fix,
+//! the settings, and the footer. Only layout lives here; every text and every state comes from the
+//! same functions as before.
+
+use super::*;
+use gpui_component::Icon;
+use gpui_kit_assets::IconName;
+use open_pact_core::timestamp::parse_rfc3339;
+use runner::rejection::this_os;
+use time::OffsetDateTime;
+
+/// The icon of an item: the control it is about, else the job or the VPN, else a neutral one.
+fn item_icon(control: Option<&str>, action: Option<IssueAction>) -> IconName {
+    match (control, action) {
+        (Some("password_min_length"), _) => IconName::KeyRound,
+        (Some("screen_lock"), _) => IconName::Lock,
+        (Some("disk_encryption"), _) => IconName::HardDrive,
+        (Some("firewall"), _) => IconName::ShieldCheck,
+        (Some("antimalware_signature_age_days"), _) => IconName::ShieldAlert,
+        (Some("os_patch_age_days"), _) => IconName::RefreshCw,
+        (Some("log_cleared"), _) => IconName::FileText,
+        (None, Some(IssueAction::InstallJob | IssueAction::TurnOffJob)) => IconName::Timer,
+        (None, Some(IssueAction::Retry)) => IconName::Wifi,
+        _ => IconName::Info,
+    }
+}
+
+/// A label over a value, the two halves of a column of an item card.
+fn column_of(label: &str, value: String, color: u32, under: Option<String>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(1.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(label.to_owned()),
+        )
+        .child(
+            div()
+                .text_size(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(color))
+                .child(value),
+        )
+        .when_some(under, |column, text| {
+            column.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+        })
+}
+
+/// A row of a settings card; the last one has no rule under it.
+fn card_row(key: impl IntoElement, value: impl IntoElement, last: bool, narrow: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .py(px(10.))
+        // A narrow window puts the value under its label.
+        .when(narrow, |row| row.flex_col().items_start().gap_1())
+        .when(!last, |row| row.border_b_1().border_color(rgb(RULE_2)))
+        .child(key)
+        .child(div().min_w_0().text_color(rgb(INK_2)).child(value))
+}
+
+impl AppView {
+    /// The content of the status screen of a device that has not been revoked, or the revoked
+    /// notice with the removal button.
+    pub(super) fn status_content(&mut self, status: &Arc<Report>, cx: &mut Context<Self>) -> Div {
+        // A check just ended: the focus comes back to the Check now button, once.
+        let refocus_check = std::mem::take(&mut self.refocus_check);
+        let w = self.lang.words();
+        let status: &Report = status;
+        if status.approval.state == Some(DeviceStatus::Revoked) {
+            // The owner can still remove what this client left on the computer.
+            return column()
+                .child(verdict(
+                    Tone::Bad,
+                    w.status.revoked_title,
+                    w.status.revoked_body,
+                ))
+                .when(self.removable, |view| {
+                    view.child(
+                        actions().child(
+                            self.button(
+                                "uninstall-from-revoked",
+                                w.remove.button,
+                                |_, _| Operation::UninstallPreview,
+                                false,
+                                cx,
+                            )
+                            .ghost(),
+                        ),
+                    )
+                });
+        }
+        let fixed = fixed_count(
+            w,
+            status,
+            self.last_check.as_ref(),
+            self.manifest.as_ref(),
+            self.clock.as_deref(),
+        );
+        let head = headline_fixed(status, w, fixed);
+        let device = self.device(status);
+        let sent_at = status
+            .last_claim
+            .as_ref()
+            .and_then(|claim| claim.sent_at.as_deref());
+        let shown: Vec<IssueView> = status
+            .issues
+            .iter()
+            .map(|issue| issue_view_local(w, issue, sent_at, self.clock.as_deref(), &device))
+            .collect();
+        // A check that the status has overtaken is not shown: the status holds the last claim.
+        let last_check = self
+            .last_check
+            .as_ref()
+            .filter(|check| !check_is_superseded(&check.sent_at, status.last_claim.as_ref()));
+        let refused = last_check.is_some_and(|check| !check.accepted)
+            || status
+                .last_claim
+                .as_ref()
+                .is_some_and(|claim| claim.response == "denied");
+
+        // The hero: one segment per judged rule, the items to fix last.
+        let to_fix = status.issues.len().saturating_sub(fixed);
+        let rules = device.manifest.map_or(0, |manifest| {
+            manifest
+                .body()
+                .controls
+                .iter()
+                .filter(|control| this_os().is_some_and(|os| control.required.contains_key(&os)))
+                .count()
+        });
+        let total = rules.max(status.issues.len());
+        let fix_color = if refused || head.tone == Tone::Bad {
+            BAD
+        } else {
+            RING_FIX
+        };
+        let colors: Vec<u32> = if head.tone == Tone::Idle {
+            vec![RING_TRACK; total.max(1)]
+        } else if total == 0 {
+            vec![fix_color]
+        } else {
+            (0..total)
+                .map(|index| {
+                    if index < total - to_fix {
+                        RING_PASS
+                    } else {
+                        fix_color
+                    }
+                })
+                .collect()
+        };
+        let centre = if head.tone == Tone::Idle {
+            div().into_any_element()
+        } else if to_fix == 0 {
+            Icon::new(IconName::Check)
+                .w(px(28.))
+                .h(px(28.))
+                .text_color(rgb(RING_PASS))
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(22.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if fix_color == BAD { 0x8c1d17 } else { 0x7a4708 }))
+                .child(to_fix.to_string())
+                .into_any_element()
+        };
+        let mut view = column().gap(px(10.)).child(
+            card()
+                .flex_row()
+                .items_center()
+                .gap(px(16.))
+                .p(px(18.))
+                .child(status_ring(colors, centre))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(INK))
+                                .child(head.heading),
+                        )
+                        .when(!head.detail.is_empty(), |text| {
+                            text.child(note(head.detail))
+                        }),
+                ),
+        );
+
+        // The time to fix: the item whose access ends first, with the share of its grace that is left.
+        let now = self
+            .clock
+            .as_deref()
+            .and_then(parse_rfc3339)
+            .unwrap_or_else(OffsetDateTime::now_utc);
+        let soonest = shown
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| Some((index, item.deadline?)))
+            .min_by_key(|(_, deadline)| *deadline)
+            .map(|(index, _)| index);
+        if let Some(index) = soonest {
+            let item = &shown[index];
+            let fraction = item.deadline.zip(item.grace).and_then(|(deadline, grace)| {
+                let grace = grace.as_seconds_f64();
+                (grace > 0.).then(|| ((deadline - now).as_seconds_f64() / grace) as f32)
+            });
+            if let Some(text) = item.note.clone() {
+                view = view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px(px(4.))
+                        .py(px(2.))
+                        .child(note(text))
+                        .when_some(fraction, |time, fraction| time.child(time_bar(fraction))),
+                );
+            }
+        }
+
+        if let Some(cli) = &status.update {
+            let (text, command) = update::cli_notice(w, &cli.latest, cli.command);
+            let command = command.map(str::to_owned);
+            view = view.child(
+                card()
+                    .flex_row()
+                    .items_start()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(text))
+                            .when_some(command.clone(), |item, command| {
+                                item.child(runs(w.status.runs, command))
+                            }),
+                    )
+                    .when_some(command, |row, command| {
+                        row.child(
+                            div().flex_none().child(
+                                Button::new("cli-update")
+                                    .label(w.update.update_button)
+                                    .small()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run(Operation::UpdateCli(command.clone()), cx)
+                                    })),
+                            ),
+                        )
+                    }),
+            );
+        }
+
+        // One card per item to fix.
+        for (i, item) in shown.iter().enumerate() {
+            // The note of the item that ends first stands under the hero; a note of the same words in
+            // another card would say it twice.
+            let hide_note = soonest.is_some_and(|first| {
+                first == i || (item.deadline.is_some() && item.note == shown[first].note)
+            });
+            view = view.child(self.item_card(status, i, item, hide_note, cx));
+        }
+
+        if let Some(check) = last_check.filter(|check| !check.accepted) {
+            view = view.child(rejection_panel(w, check));
+        }
+
+        // The settings.
+        let consented = status.schedule.owner_consented == Some(true);
+        let last_result = status
+            .last_claim
+            .as_ref()
+            .map(|claim| {
+                format!(
+                    "{} · {}",
+                    readable_local(w, &claim.response_at),
+                    response_word(w, &claim.response)
+                )
+            })
+            .unwrap_or_else(|| w.status.none_saved_yet.into());
+        let scheduled = status.schedule.last_scheduled_claim.as_ref().map(|claim| {
+            [
+                Some(readable_local(w, &claim.answered_at)),
+                claim
+                    .response
+                    .as_deref()
+                    .map(|response| response_word(w, response)),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+        });
+        let signed = status.manifest.as_ref().map(|m| m.signed.to_string());
+        let agreement = status
+            .manifest
+            .as_ref()
+            .and_then(|m| agreement_text(w, &m.agreement));
+        view = view.child(
+            card()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::Timer)
+                                .flex_none()
+                                .size_4()
+                                .text_color(rgb(INK_2)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(w.status.send_results_automatically),
+                        )
+                        .child(
+                            div().flex_none().child(
+                                Switch::new("schedule")
+                                    .checked(consented)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.run(Operation::Schedule(*checked), cx)
+                                    })),
+                            ),
+                        ),
+                )
+                .child(note(policy_text(w, &status.schedule.policy))),
+        );
+        let mut rows: Vec<(AnyElement, AnyElement)> = vec![(
+            w.status.last_result.into_any_element(),
+            last_result.clone().into_any_element(),
+        )];
+        if let Some(text) = scheduled.filter(|text| !text.is_empty() && *text != last_result) {
+            rows.push((
+                w.status.last_scheduled_result.into_any_element(),
+                text.into_any_element(),
+            ));
+        }
+        rows.push((
+            w.status.approval.into_any_element(),
+            approval_text(
+                w,
+                status.approval.state.map(approval_word),
+                status.approval.live,
+            )
+            .into_any_element(),
+        ));
+        rows.push((w.status.scheduled_job.into_any_element(), {
+            let raw = status.schedule.job.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                // A narrow window puts the button under the state.
+                .when(self.narrow, |value| value.flex_col().items_end().gap_1())
+                .child(job_text(w, &raw))
+                .when(install_button_shown(&status.schedule, &raw), |value| {
+                    value.child(
+                        Button::new("install-job")
+                            .label(if self.system_route {
+                                w.status.install_job_administrator
+                            } else {
+                                w.issue.install_job
+                            })
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run(Operation::Schedule(true), cx)
+                            })),
+                    )
+                })
+                .into_any_element()
+        }));
+        for (label, text) in schedule_fix_rows(w, &status.schedule, &status.issues) {
+            rows.push((
+                label.into_any_element(),
+                library_text(w, text).into_any_element(),
+            ));
+        }
+        rows.push((
+            w.status.what_is_checked.into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .when(!self.narrow, |column| column.items_end())
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(w.status.signed_by_you)
+                        .when_some(signed, |line, hash| line.child(hash_chip(&hash))),
+                )
+                .when_some(agreement, |col, text| col.child(note(text)))
+                .into_any_element(),
+        ));
+        let count = rows.len();
+        view =
+            view.child(card().py(px(4.)).children(rows.into_iter().enumerate().map(
+                |(index, (key, value))| card_row(key, value, index + 1 == count, self.narrow),
+            )));
+
+        // The footer: when the device was last checked, and the two buttons.
+        let checked = last_check
+            .map(|check| check.sent_at.as_str())
+            .or(sent_at)
+            .and_then(parse_rfc3339)
+            .and_then(|time| (w.time.short_date_time)(runner::zone::to_local(time)))
+            .map(|when| (w.issue.checked_at)(&when));
+        let check_now = check_button(w, self.running_check);
+        let view_for_check = cx.entity();
+        let check_line = self
+            .check_line
+            .as_ref()
+            .map(|line| check_line_text(w, line));
+        view = view.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px(px(4.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .when_some(checked, |left, text| left.child(note(text))),
+                )
+                .child(
+                    column()
+                        .id("check-area")
+                        .anchor_scroll(Some(self.check_anchor.clone()))
+                        .child(
+                            actions()
+                                .child(
+                                    Button::new("checks")
+                                        .label(if self.all_controls {
+                                            w.status.hide_every_check
+                                        } else {
+                                            w.status.show_every_check
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.all_controls = !this.all_controls;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(FocusingButton {
+                                    id: ElementId::from("check"),
+                                    button: Button::new("check")
+                                        .label(check_now.label)
+                                        .primary()
+                                        .debug_selector(|| "check".to_owned())
+                                        .loading(check_now.loading)
+                                        // Without an icon the button shows no spinner, only a dimmed label.
+                                        .when(check_now.loading, |button| {
+                                            button.icon(gpui_component::IconName::Loader)
+                                        }),
+                                    focus_now: refocus_check,
+                                    focus_on_click: true,
+                                    on_click: Box::new(move |_, _, cx| {
+                                        view_for_check
+                                            .update(cx, |this, cx| this.start(Operation::Check, cx))
+                                    }),
+                                }),
+                        )
+                        .when_some(check_line, |right, (text, good)| {
+                            right.child(
+                                div()
+                                    .debug_selector(|| "check-result".to_owned())
+                                    // The line wraps inside the column, also at the narrowest window.
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_color(rgb(if good { RING_PASS } else { BAD }))
+                                    .child(text),
+                            )
+                        }),
+                ),
+        );
+        if self.all_controls {
+            view = view.child(label(w.status.every_check));
+            let mut every = table();
+            if let Some(check) = last_check {
+                for control in &check.controls {
+                    let (name, value, ok) = result_control(w, control);
+                    every = every.child(row(
+                        name,
+                        div()
+                            .text_color(rgb(if ok { 0x2e7d4f } else { BAD }))
+                            .child(value),
+                    ));
+                }
+            } else if let Some(claim) = status.last_claim.as_ref() {
+                for (id, value) in &claim.results {
+                    every = every.child(row(
+                        control_label(w, id),
+                        result_value(w, id, &value.to_string()),
+                    ));
+                }
+            }
+            view = view.child(every);
+            for limitation in &status.limitations {
+                view = view.child(note(library_text(w, limitation)));
+            }
+        }
+        view.child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    self.button(
+                        "refresh",
+                        w.status.refresh_status,
+                        |_, _| Operation::Status,
+                        false,
+                        cx,
+                    )
+                    .ghost()
+                    .small(),
+                )
+                .child(
+                    self.button(
+                        "changes",
+                        w.issue.review_changes,
+                        |_, _| Operation::Changes,
+                        false,
+                        cx,
+                    )
+                    .ghost()
+                    .small(),
+                )
+                .child(
+                    self.button(
+                        "uninstall",
+                        w.remove.button,
+                        |_, _| Operation::UninstallPreview,
+                        false,
+                        cx,
+                    )
+                    .ghost()
+                    .small(),
+                ),
+        )
+    }
+
+    /// One item to fix: its icon and name, the pill, the two columns, the fix hint and the button.
+    fn item_card(
+        &self,
+        status: &Report,
+        index: usize,
+        item: &IssueView,
+        hide_note: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let w = self.lang.words();
+        let button = issue_action_shown(&status.schedule, item.action).map(|action| {
+            let check_now = check_button(w, self.running_check);
+            let is_check = matches!(action, IssueAction::CheckNow);
+            let id = ElementId::from(("issue-action", index));
+            let view = cx.entity();
+            let on_click = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let operation = match action {
+                    IssueAction::InstallJob => Operation::Schedule(true),
+                    IssueAction::TurnOffJob => Operation::Schedule(false),
+                    IssueAction::Retry => Operation::Status,
+                    IssueAction::CheckNow => Operation::Check,
+                    IssueAction::Review => Operation::Changes,
+                    IssueAction::SetMinLength(min) => Operation::SetMinLength(min),
+                };
+                view.update(cx, |this, cx| this.start(operation, cx))
+            };
+            let button = Button::new(("issue-action", index))
+                .label(if is_check {
+                    check_now.label.to_string()
+                } else {
+                    action.label(w)
+                })
+                .small()
+                .debug_selector(move || format!("issue-action-{index}"))
+                .loading(is_check && check_now.loading)
+                .when(is_check && check_now.loading, |button| {
+                    button.icon(gpui_component::IconName::Loader)
+                });
+            FocusingButton {
+                id,
+                button,
+                focus_now: false,
+                focus_on_click: is_check,
+                on_click: Box::new(on_click),
+            }
+        });
+        let waiting = item.rows.as_ref().is_some_and(|rows| rows.fixed);
+        let mut card = card()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(item_icon(item.control.as_deref(), item.action))
+                            .flex_none()
+                            .size_4()
+                            .text_color(rgb(INK_2)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(INK))
+                            .child(item.title.clone()),
+                    )
+                    .when(!waiting, |head| {
+                        head.child(div().flex_none().child(pill(w.issue.to_fix, Tone::Warn)))
+                    }),
+            )
+            .when(waiting, |card| {
+                card.child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(RING_PASS))
+                        .child(w.issue.fixed_waiting),
+                )
+            });
+        card = match &item.rows {
+            Some(rows) => card
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_x(px(28.))
+                        .gap_y(px(8.))
+                        .child(column_of(
+                            w.issue.now_label,
+                            rows.now_value.clone(),
+                            if rows.fixed { RING_PASS } else { BAD },
+                            Some((w.issue.checked_at)(&rows.now_checked)),
+                        ))
+                        .child(column_of(
+                            w.issue.required_label,
+                            rows.required_value.clone(),
+                            INK,
+                            None,
+                        ))
+                        .when_some(button, |columns, button| {
+                            columns.child(div().flex_none().ml_auto().child(button))
+                        }),
+                )
+                .when_some(rows.lock_sum.clone(), |card, text| {
+                    card.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+                })
+                .when_some(rows.company.clone(), |card, text| {
+                    card.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+                }),
+            None => card
+                .when_some(item.lock_now.clone(), |card, text| {
+                    card.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+                })
+                .when_some(button, |card, button| card.child(actions().child(button))),
+        };
+        card.when_some(item.fix.clone(), |card, fix| {
+            card.child(
+                div()
+                    .pt(px(10.))
+                    .border_t_1()
+                    .border_color(rgb(RULE_2))
+                    .text_size(px(13.))
+                    .text_color(rgb(INK_2))
+                    .child(fix),
+            )
+        })
+        .when_some(item.note.clone().filter(|_| !hide_note), |card, text| {
+            card.child(note(text))
+        })
+    }
+}

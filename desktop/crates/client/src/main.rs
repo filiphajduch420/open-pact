@@ -2,7 +2,7 @@
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable, IconName, Sizable,
+    Disableable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::{Input, InputState},
@@ -31,6 +31,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+mod status_view;
 
 /// The app name in the window title, the menus and the launch.
 const APP_NAME: &str = "open-pact";
@@ -1957,454 +1959,7 @@ impl AppView {
                     |_, _| Operation::Status,
                     cx,
                 ))),
-            Screen::Status(status) => {
-                if status.approval.state == Some(DeviceStatus::Revoked) {
-                    // The owner can still remove what this client left on the computer.
-                    return column()
-                        .child(verdict(
-                            Tone::Bad,
-                            w.status.revoked_title,
-                            w.status.revoked_body,
-                        ))
-                        .when(self.removable, |view| {
-                            view.child(
-                                actions().child(
-                                    self.button(
-                                        "uninstall-from-revoked",
-                                        w.remove.button,
-                                        |_, _| Operation::UninstallPreview,
-                                        false,
-                                        cx,
-                                    )
-                                    .ghost(),
-                                ),
-                            )
-                        });
-                }
-                let fixed = fixed_count(
-                    w,
-                    &status,
-                    self.last_check.as_ref(),
-                    self.manifest.as_ref(),
-                    self.clock.as_deref(),
-                );
-                let head = headline_fixed(&status, w, fixed);
-                let mut view = column().child(verdict(head.tone, head.heading, head.detail));
-                if let Some(cli) = &status.update {
-                    let (text, command) = update::cli_notice(w, &cli.latest, cli.command);
-                    let command = command.map(str::to_owned);
-                    view = view.child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_4()
-                            .py(px(10.))
-                            .border_b_1()
-                            .border_color(rgb(RULE_2))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text))
-                                    .when_some(command.clone(), |item, command| {
-                                        item.child(runs(w.status.runs, command))
-                                    }),
-                            )
-                            .when_some(command, |row, command| {
-                                row.child(
-                                    div().flex_none().child(
-                                        Button::new("cli-update")
-                                            .label(w.update.update_button)
-                                            .small()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.run(Operation::UpdateCli(command.clone()), cx)
-                                            })),
-                                    ),
-                                )
-                            }),
-                    );
-                }
-                if !status.issues.is_empty() {
-                    let device = self.device(&status);
-                    let narrow = self.narrow;
-                    view = view.child(div().flex().flex_col().children(
-                        status.issues.iter().enumerate().map(|(i, issue)| {
-                            let shown = issue_view_local(
-                                w,
-                                issue,
-                                status
-                                    .last_claim
-                                    .as_ref()
-                                    .and_then(|claim| claim.sent_at.as_deref()),
-                                self.clock.as_deref(),
-                                &device,
-                            );
-                            // The long button of a password length goes under the text of a narrow window.
-                            let stacked = narrow
-                                && matches!(shown.action, Some(IssueAction::SetMinLength(_)));
-                            let button =
-                                issue_action_shown(&status.schedule, shown.action).map(|action| {
-                                    let check_now = check_button(w, self.running_check);
-                                    let is_check = matches!(action, IssueAction::CheckNow);
-                                    let id = ElementId::from(("issue-action", i));
-                                    let view = cx.entity();
-                                    let on_click =
-                                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                                            let operation = match action {
-                                                IssueAction::InstallJob => {
-                                                    Operation::Schedule(true)
-                                                }
-                                                IssueAction::TurnOffJob => {
-                                                    Operation::Schedule(false)
-                                                }
-                                                IssueAction::Retry => Operation::Status,
-                                                IssueAction::CheckNow => Operation::Check,
-                                                IssueAction::Review => Operation::Changes,
-                                                IssueAction::SetMinLength(min) => {
-                                                    Operation::SetMinLength(min)
-                                                }
-                                            };
-                                            view.update(cx, |this, cx| this.start(operation, cx))
-                                        };
-                                    let button = Button::new(("issue-action", i))
-                                        .label(if is_check {
-                                            check_now.label.to_string()
-                                        } else {
-                                            action.label(w)
-                                        })
-                                        .small()
-                                        .debug_selector(move || format!("issue-action-{i}"))
-                                        .loading(is_check && check_now.loading)
-                                        .when(is_check && check_now.loading, |button| {
-                                            button.icon(IconName::Loader)
-                                        });
-                                    FocusingButton {
-                                        id,
-                                        button,
-                                        focus_now: false,
-                                        focus_on_click: is_check,
-                                        on_click: Box::new(on_click),
-                                    }
-                                });
-                            let fixed = shown.rows.as_ref().is_some_and(|rows| rows.fixed);
-                            let lines =
-                                detail_lines(shown.rows.as_ref(), shown.lock_now.as_deref());
-                            let row = div()
-                                .flex()
-                                .items_start()
-                                .gap_4()
-                                .when(stacked, |row| row.flex_col().items_stretch().gap_2())
-                                .pt(px(10.))
-                                .pb(px(10.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(shown.title),
-                                        )
-                                        .when(fixed, |item| {
-                                            item.child(
-                                                div()
-                                                    .text_size(px(14.))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(0x2e7d4f))
-                                                    .child(w.issue.fixed_waiting),
-                                            )
-                                        })
-                                        .children(lines.into_iter().map(|text| {
-                                            div()
-                                                .text_size(px(14.))
-                                                .text_color(rgb(INK_2))
-                                                .child(text)
-                                        }))
-                                        .when_some(shown.fix, |item, fix| {
-                                            item.child(
-                                                div()
-                                                    .text_size(px(14.))
-                                                    .text_color(rgb(INK_2))
-                                                    .child(fix),
-                                            )
-                                        })
-                                        .when_some(shown.note, |item, text| item.child(note(text))),
-                                )
-                                .when_some(button, |row, button| {
-                                    row.child(div().flex_none().child(button))
-                                });
-                            div()
-                                .flex()
-                                .flex_col()
-                                .border_b_1()
-                                .border_color(rgb(RULE_2))
-                                .child(row)
-                        }),
-                    ));
-                }
-                let consented = status.schedule.owner_consented == Some(true);
-                let last_result = status
-                    .last_claim
-                    .as_ref()
-                    .map(|claim| {
-                        format!(
-                            "{} · {}",
-                            readable_local(w, &claim.response_at),
-                            response_word(w, &claim.response)
-                        )
-                    })
-                    .unwrap_or_else(|| w.status.none_saved_yet.into());
-                let scheduled = status.schedule.last_scheduled_claim.as_ref().map(|claim| {
-                    [
-                        Some(readable_local(w, &claim.answered_at)),
-                        claim
-                            .response
-                            .as_deref()
-                            .map(|response| response_word(w, response)),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-                });
-                let signed = status.manifest.as_ref().map(|m| m.signed.to_string());
-                let agreement = status
-                    .manifest
-                    .as_ref()
-                    .and_then(|m| agreement_text(w, &m.agreement));
-                // A check that the status has overtaken is not shown: the status holds the last claim.
-                let last_check = self.last_check.as_ref().filter(|check| {
-                    !check_is_superseded(&check.sent_at, status.last_claim.as_ref())
-                });
-                if let Some(check) = last_check.filter(|check| !check.accepted) {
-                    view = view.child(rejection_panel(w, check));
-                }
-                let check_now = check_button(w, self.running_check);
-                let view_for_check = cx.entity();
-                let check_area = column()
-                    .id("check-area")
-                    .anchor_scroll(Some(self.check_anchor.clone()))
-                    .child(
-                        actions()
-                            .child(
-                                Button::new("checks")
-                                    .label(if self.all_controls {
-                                        w.status.hide_every_check
-                                    } else {
-                                        w.status.show_every_check
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.all_controls = !this.all_controls;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(FocusingButton {
-                                id: ElementId::from("check"),
-                                button: Button::new("check")
-                                    .label(check_now.label)
-                                    .primary()
-                                    .debug_selector(|| "check".to_owned())
-                                    .loading(check_now.loading)
-                                    // Without an icon the button shows no spinner, only a dimmed label.
-                                    .when(check_now.loading, |button| {
-                                        button.icon(IconName::Loader)
-                                    }),
-                                // A check just ended: the focus comes back to this button.
-                                focus_now: std::mem::take(&mut self.refocus_check),
-                                focus_on_click: true,
-                                on_click: Box::new(move |_, _, cx| {
-                                    view_for_check
-                                        .update(cx, |this, cx| this.start(Operation::Check, cx))
-                                }),
-                            }),
-                    )
-                    .when_some(
-                        self.check_line
-                            .as_ref()
-                            .map(|line| check_line_text(w, line)),
-                        |view, (text, good)| {
-                            view.child(
-                                div()
-                                    .debug_selector(|| "check-result".to_owned())
-                                    // The line wraps inside the column, also at the narrowest window.
-                                    .w_full()
-                                    .min_w_0()
-                                    .text_color(rgb(if good { 0x2e7d4f } else { BAD }))
-                                    .child(text),
-                            )
-                        },
-                    );
-                view = view.child(check_area).child(
-                    table()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_4()
-                                .py(px(9.))
-                                // A narrow window puts the policy under its label.
-                                .when(self.narrow, |row| row.flex_col().items_stretch().gap_1())
-                                .border_b_1()
-                                .border_color(rgb(RULE_2))
-                                .child(div().flex_none().child(w.status.send_results_automatically))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .gap_3()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .text_right()
-                                                .text_color(rgb(INK_2))
-                                                .child(policy_text(w, &status.schedule.policy)),
-                                        )
-                                        .child(div().flex_none().child(
-                                            Switch::new("schedule").checked(consented).on_click(
-                                                cx.listener(|this, checked: &bool, _, cx| {
-                                                    this.run(Operation::Schedule(*checked), cx)
-                                                }),
-                                            ),
-                                        )),
-                                ),
-                        )
-                        .child(row(w.status.last_result, last_result.clone()))
-                        .when_some(
-                            scheduled.filter(|text| !text.is_empty() && *text != last_result),
-                            |view, text| view.child(row(w.status.last_scheduled_result, text)),
-                        )
-                        .child(row(
-                            w.status.approval,
-                            approval_text(
-                                w,
-                                status.approval.state.map(approval_word),
-                                status.approval.live,
-                            ),
-                        ))
-                        .child(row(w.status.scheduled_job, {
-                            let raw = status.schedule.job.clone();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                // A narrow window puts the button under the state.
-                                .when(self.narrow, |value| value.flex_col().items_end().gap_1())
-                                .child(job_text(w, &raw))
-                                .when(install_button_shown(&status.schedule, &raw), |value| {
-                                    value.child(
-                                        Button::new("install-job")
-                                            .label(if self.system_route {
-                                                w.status.install_job_administrator
-                                            } else {
-                                                w.issue.install_job
-                                            })
-                                            .small()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.run(Operation::Schedule(true), cx)
-                                            })),
-                                    )
-                                })
-                        }))
-                        .children(
-                            schedule_fix_rows(w, &status.schedule, &status.issues)
-                                .into_iter()
-                                .map(|(label, text)| row(label, library_text(w, text))),
-                        )
-                        .child(row(
-                            w.status.what_is_checked,
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_end()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(w.status.signed_by_you)
-                                        .when_some(signed, |line, hash| {
-                                            line.child(hash_chip(&hash))
-                                        }),
-                                )
-                                .when_some(agreement, |col, text| col.child(note(text))),
-                        )),
-                );
-                if self.all_controls {
-                    view = view.child(label(w.status.every_check));
-                    let mut every = table();
-                    if let Some(check) = last_check {
-                        for control in &check.controls {
-                            let (name, value, ok) = result_control(w, control);
-                            every = every.child(row(
-                                name,
-                                div()
-                                    .text_color(rgb(if ok { 0x2e7d4f } else { BAD }))
-                                    .child(value),
-                            ));
-                        }
-                    } else if let Some(claim) = status.last_claim.as_ref() {
-                        for (id, value) in &claim.results {
-                            every = every.child(row(
-                                control_label(w, id),
-                                result_value(w, id, &value.to_string()),
-                            ));
-                        }
-                    }
-                    view = view.child(every);
-                    for limitation in &status.limitations {
-                        view = view.child(note(library_text(w, limitation)));
-                    }
-                }
-                view.child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(
-                            self.button(
-                                "refresh",
-                                w.status.refresh_status,
-                                |_, _| Operation::Status,
-                                false,
-                                cx,
-                            )
-                            .ghost()
-                            .small(),
-                        )
-                        .child(
-                            self.button(
-                                "changes",
-                                w.issue.review_changes,
-                                |_, _| Operation::Changes,
-                                false,
-                                cx,
-                            )
-                            .ghost()
-                            .small(),
-                        )
-                        .child(
-                            self.button(
-                                "uninstall",
-                                w.remove.button,
-                                |_, _| Operation::UninstallPreview,
-                                false,
-                                cx,
-                            )
-                            .ghost()
-                            .small(),
-                        ),
-                )
-            }
+            Screen::Status(status) => self.status_content(&status, cx),
             Screen::Uninstall(view) => {
                 let (plan, app_notes) = (&view.0, &view.1);
                 let steps: Vec<String> = plan
@@ -2971,6 +2526,7 @@ async fn preview_of(session: &Session, invitation: &str) -> Result<Outcome, Stri
 /// The lines under the title of an item, in the order the window draws them: the device row, the
 /// screen lock line, the requirement and the company row. An item without rows shows what the
 /// app measured of the screen lock instead ("Your settings now: …").
+#[cfg(all(test, feature = "snapshot"))]
 fn detail_lines(rows: Option<&DeviceRows>, lock_now: Option<&str>) -> Vec<String> {
     match rows {
         Some(rows) => [
@@ -3112,6 +2668,13 @@ impl Render for AppView {
                 start_update(&mut this.update, cx, runner, words, |view| &mut view.update);
             }),
         );
+        // The cards of the status screen lie on a warm page; every other screen stays white.
+        let page_color = match &self.screen {
+            Screen::Status(status) if status.approval.state != Some(DeviceStatus::Revoked) => {
+                CARD_PAGE
+            }
+            _ => 0xffffff,
+        };
         let page = div()
             .id("client")
             .flex()
@@ -3127,7 +2690,7 @@ impl Render for AppView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
+            .bg(rgb(page_color))
             .text_color(rgb(INK))
             .text_size(px(15.))
             .children(banner)
@@ -3307,6 +2870,14 @@ fn snapshots(output: PathBuf) {
         ("client-4-action-420", Screen::Status(Arc::new(status()))),
         ("client-4-action-420-cs", Screen::Status(Arc::new(status()))),
         ("client-4-action-460", Screen::Status(Arc::new(status()))),
+        ("client-b-fix", Screen::Status(Arc::new(samples::report_card_fix()))),
+        ("client-b-fix-cs", Screen::Status(Arc::new(samples::report_card_fix()))),
+        ("client-b-fix-420", Screen::Status(Arc::new(samples::report_card_fix()))),
+        ("client-b-fix-420-cs", Screen::Status(Arc::new(samples::report_card_fix()))),
+        ("client-b-good", Screen::Status(Arc::new(samples::report_card_good()))),
+        ("client-b-good-cs", Screen::Status(Arc::new(samples::report_card_good()))),
+        ("client-b-good-420", Screen::Status(Arc::new(samples::report_card_good()))),
+        ("client-b-good-420-cs", Screen::Status(Arc::new(samples::report_card_good()))),
         ("client-m-current-state", Screen::Status(Arc::new(samples::report_current_state()))),
         ("client-m-current-state-cs", Screen::Status(Arc::new(samples::report_current_state()))),
         ("client-m-current-state-420", Screen::Status(Arc::new(samples::report_current_state()))),
@@ -3558,6 +3129,7 @@ fn snapshots(output: PathBuf) {
             "client-k-cli-issues" | "client-k-cli-issues-cs" => (1100., 1100.),
             "client-m-current-state" | "client-m-current-state-cs" => (1100., 900.),
             "client-p-password-length" | "client-p-password-length-cs" => (1100., 900.),
+            "client-b-fix" | "client-b-fix-cs" => (520., 1500.),
             _ => (520., 740.),
         };
         snapshot(&output, name, width, height, |window, cx| {
@@ -3613,8 +3185,11 @@ fn snapshots(output: PathBuf) {
                     if name.starts_with("client-4-already-joined") {
                         app.error = Some(Notice::Link(LinkNotice::AlreadyJoined));
                     }
-                    if name.starts_with("client-b") || name.starts_with("client-c") {
+                    if name.starts_with("client-b-update") || name.starts_with("client-c") {
                         app.update = UpdateState::Available("0.1.1".into());
+                    }
+                    if name.starts_with("client-b-fix") || name.starts_with("client-b-good") {
+                        app.manifest = Some(samples::manifest_card());
                     }
                     if name.starts_with("client-m-current-state") {
                         app.last_check = Some(samples::current_state_check());
