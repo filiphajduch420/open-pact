@@ -1,7 +1,9 @@
 use crate::lang::Lang;
 use crate::text::{Tone, short_hash};
+use crate::theme::{self, Palette, activate, resolve};
+pub use crate::theme::{ThemeChoice, pal};
 use crate::update::{self, CheckError, Platform, UpdateState};
-use crate::words::{MenuWords, Words};
+use crate::words::{MenuWords, ThemeWords, Words};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable, Icon, Root, Sizable, Theme, ThemeMode,
@@ -11,32 +13,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-pub const PAPER: u32 = 0xf5f3ee;
-pub const INK: u32 = 0x16202b;
-pub const INK_2: u32 = 0x3b4757;
-pub const MUTED: u32 = 0x5b6573;
-pub const RULE: u32 = 0xe2ddd2;
-pub const RULE_2: u32 = 0xeeeae2;
-pub const BLUE: u32 = 0x2f64c8;
-pub const BLUE_INK: u32 = 0x1f4fa8;
-pub const BLUE_WASH: u32 = 0xe9eef8;
-pub const BAD: u32 = 0xb3261e;
-pub const BAD_WASH: u32 = 0xfbe6e4;
-pub const SIDE: u32 = 0xf7f5f0;
-pub const SIDE_ON: u32 = 0xe8e3d8;
-pub const FIELD_BORDER: u32 = 0xcfc8ba;
-const TERM: u32 = 0x1b232d;
-const TERM_INK: u32 = 0xd8dee6;
-const TERM_DIM: u32 = 0x8a96a6;
-
 /// Text colour, dot colour and background wash for a tone, as in the approved design.
 pub fn tone_colors(tone: Tone) -> (u32, u32, u32) {
     match tone {
-        Tone::Good => (0x1f5e3a, 0x2e7d4f, 0xe5f2ea),
-        Tone::Warn => (0x7a4708, 0xc77a14, 0xfbeedc),
-        Tone::Bad => (0x8c1d17, BAD, BAD_WASH),
-        Tone::Info => (BLUE_INK, BLUE, BLUE_WASH),
-        Tone::Idle => (INK_2, 0x6b7280, 0xeceae5),
+        Tone::Good => (pal().good_ink, pal().good, pal().good_wash),
+        Tone::Warn => (pal().warn_ink, pal().warn, pal().warn_wash),
+        Tone::Bad => (pal().bad_ink, pal().bad, pal().bad_wash),
+        Tone::Info => (pal().blue_ink, pal().blue, pal().blue_wash),
+        Tone::Idle => (pal().ink_2, pal().idle, pal().idle_wash),
     }
 }
 
@@ -78,7 +62,7 @@ pub fn title(text: impl Into<SharedString>) -> Div {
 pub fn note(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .child(text.into())
 }
 
@@ -86,7 +70,7 @@ pub fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(INK_2))
+        .text_color(rgb(pal().ink_2))
         .child(text.into())
 }
 
@@ -96,8 +80,8 @@ pub fn code(text: impl Into<SharedString>) -> Div {
         .px(px(7.))
         .py(px(2.))
         .rounded(px(5.))
-        .bg(rgb(BLUE_WASH))
-        .text_color(rgb(BLUE_INK))
+        .bg(rgb(pal().blue_wash))
+        .text_color(rgb(pal().blue_ink))
         .text_size(px(12.))
         .font_family(mono())
         .child(text.into())
@@ -111,13 +95,17 @@ pub fn runs(prefix: impl Into<SharedString>, command: impl Into<SharedString>) -
         .items_center()
         .gap_2()
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .child(prefix.into())
         .child(code(command))
 }
 
 pub fn table() -> Div {
-    div().flex().flex_col().border_t_1().border_color(rgb(RULE))
+    div()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(rgb(pal().rule))
 }
 
 pub fn row(key: impl IntoElement, value: impl IntoElement) -> Div {
@@ -128,10 +116,10 @@ pub fn row(key: impl IntoElement, value: impl IntoElement) -> Div {
         .gap_4()
         .py(px(9.))
         .border_b_1()
-        .border_color(rgb(RULE_2))
+        .border_color(rgb(pal().rule_2))
         .child(key)
         // The value may be narrower than its text, so that a long path wraps inside the window.
-        .child(div().min_w_0().text_color(rgb(INK_2)).child(value))
+        .child(div().min_w_0().text_color(rgb(pal().ink_2)).child(value))
 }
 
 pub fn hash_chip(hash: &str) -> Div {
@@ -518,8 +506,8 @@ pub fn error_block(text: impl Into<SharedString>) -> Div {
         .px_3()
         .py_2()
         .rounded(px(8.))
-        .bg(rgb(BAD_WASH))
-        .text_color(rgb(BAD))
+        .bg(rgb(pal().bad_wash))
+        .text_color(rgb(pal().bad))
         .text_size(px(13.))
         .font_family(mono())
         .child(text.into())
@@ -554,10 +542,13 @@ pub fn seg_item(id: impl Into<ElementId>, text: &'static str, selected: bool) ->
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .when(selected, |item| item.bg(rgb(INK)).text_color(rgb(0xffffff)))
+        .when(selected, |item| {
+            item.bg(rgb(pal().selected_bg))
+                .text_color(rgb(pal().selected_text))
+        })
         .when(!selected, |item| {
-            item.text_color(rgb(INK_2))
-                .hover(|hover| hover.bg(rgb(SIDE)))
+            item.text_color(rgb(pal().ink_2))
+                .hover(|hover| hover.bg(rgb(pal().side)))
         })
         .child(text)
 }
@@ -569,7 +560,7 @@ pub fn seg(items: Vec<Stateful<Div>>) -> Div {
         .overflow_hidden()
         .rounded(px(8.))
         .border_1()
-        .border_color(rgb(FIELD_BORDER))
+        .border_color(rgb(pal().field_border))
         .children(items)
 }
 
@@ -583,10 +574,10 @@ pub fn tab_item(id: impl Into<ElementId>, text: String, selected: bool) -> State
         .cursor_pointer()
         .border_b_2()
         .when(selected, |tab| {
-            tab.text_color(rgb(INK)).border_color(rgb(INK))
+            tab.text_color(rgb(pal().ink)).border_color(rgb(pal().ink))
         })
         .when(!selected, |tab| {
-            tab.text_color(rgb(MUTED)).border_color(rgba(0))
+            tab.text_color(rgb(pal().muted)).border_color(rgba(0))
         })
         .child(text)
 }
@@ -596,7 +587,7 @@ pub fn tabs(items: Vec<Stateful<Div>>) -> Div {
         .flex()
         .gap_1()
         .border_b_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(pal().rule))
         .children(items)
 }
 
@@ -621,10 +612,12 @@ pub fn nav_item_with_icon(
         .rounded(px(7.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .when(selected, |item| item.bg(rgb(SIDE_ON)).text_color(rgb(INK)))
+        .when(selected, |item| {
+            item.bg(rgb(pal().side_on)).text_color(rgb(pal().ink))
+        })
         .when(!selected, |item| {
-            item.text_color(rgb(INK_2))
-                .hover(|hover| hover.bg(rgb(0xefece4)))
+            item.text_color(rgb(pal().ink_2))
+                .hover(|hover| hover.bg(rgb(pal().hover)))
         })
         .when_some(icon, |item, icon| {
             item.child(Icon::new(icon).flex_none().size_4())
@@ -640,11 +633,11 @@ pub fn terminal(w: &Words, runner: &crate::Runner) -> Div {
         .gap_1()
         .text_size(px(12.5))
         .font_family(mono())
-        .text_color(rgb(TERM_INK));
+        .text_color(rgb(pal().term_ink));
     if logs.is_empty() {
         panel = panel.child(
             div()
-                .text_color(rgb(TERM_DIM))
+                .text_color(rgb(pal().term_dim))
                 .child(w.chrome.no_operations),
         );
     }
@@ -652,7 +645,7 @@ pub fn terminal(w: &Words, runner: &crate::Runner) -> Div {
         if let Some(input) = &log.stdin {
             panel = panel.child(
                 div()
-                    .text_color(rgb(TERM_DIM))
+                    .text_color(rgb(pal().term_dim))
                     .child(format!("stdin\n{input}")),
             );
         }
@@ -661,18 +654,26 @@ pub fn terminal(w: &Words, runner: &crate::Runner) -> Div {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().text_color(rgb(0x8fb4f0)).child("$"))
+                    .child(div().text_color(rgb(pal().term_prompt)).child("$"))
                     .child(log.display()),
             )
-            .child(div().text_color(rgb(TERM_DIM)).child(log.stdout.clone()))
+            .child(
+                div()
+                    .text_color(rgb(pal().term_dim))
+                    .child(log.stdout.clone()),
+            )
             // The text that the runner itself made (a timeout, a missing command) is English, and
             // the words of the shown language say it.
             .child(
                 div()
-                    .text_color(rgb(0xe3b776))
+                    .text_color(rgb(pal().term_amber))
                     .child(crate::words::library_text(w, &log.stderr)),
             )
-            .child(div().text_color(rgb(TERM_DIM)).child(exit_line(w, &log)));
+            .child(
+                div()
+                    .text_color(rgb(pal().term_dim))
+                    .child(exit_line(w, &log)),
+            );
     }
     panel
 }
@@ -704,21 +705,21 @@ pub fn operations(w: &Words, log: &crate::engine::OperationLog, runner: &crate::
         .gap_1()
         .text_size(px(12.5))
         .font_family(mono())
-        .text_color(rgb(TERM_INK));
+        .text_color(rgb(pal().term_ink));
     if entries.is_empty() {
         panel = panel.child(
             div()
-                .text_color(rgb(TERM_DIM))
+                .text_color(rgb(pal().term_dim))
                 .child(w.chrome.no_operations),
         );
     }
     for entry in entries {
         // A result is worded when it is shown, so that a language switch changes it.
         let (color, text) = match &entry.result {
-            None => (TERM_DIM, w.chrome.running.to_owned()),
-            Some(Ok(said)) => (TERM_DIM, said.text(w).to_owned()),
+            None => (pal().term_dim, w.chrome.running.to_owned()),
+            Some(Ok(said)) => (pal().term_dim, said.text(w).to_owned()),
             Some(Err(text)) => (
-                0xe3b776,
+                pal().term_amber,
                 format!(
                     "{} {}",
                     w.chrome.failed,
@@ -734,8 +735,13 @@ pub fn operations(w: &Words, log: &crate::engine::OperationLog, runner: &crate::
                     div()
                         .flex()
                         .gap_2()
-                        .child(div().flex_none().text_color(rgb(TERM_DIM)).child(entry.at))
-                        .child(div().min_w_0().text_color(rgb(0x8fb4f0)).child(
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(pal().term_dim))
+                                .child(entry.at),
+                        )
+                        .child(div().min_w_0().text_color(rgb(pal().term_prompt)).child(
                             crate::words::translate(w.chrome.operations, &entry.operation),
                         )),
                 )
@@ -770,9 +776,9 @@ pub fn terminal_drawer_with(
         .flex()
         .flex_col()
         .flex_none()
-        .bg(rgb(TERM))
+        .bg(rgb(pal().term))
         .border_t_1()
-        .border_color(rgb(0x0e141b))
+        .border_color(rgb(pal().term_border))
         .child(
             div()
                 .id("terminal")
@@ -783,7 +789,7 @@ pub fn terminal_drawer_with(
                 .cursor_pointer()
                 .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TERM_DIM))
+                .text_color(rgb(pal().term_dim))
                 .on_click(toggle)
                 .child(w.chrome.terminal)
                 .child(if open { w.chrome.hide } else { w.chrome.show }),
@@ -835,16 +841,11 @@ pub fn card() -> Div {
         .flex_col()
         .p(px(16.))
         .rounded(px(12.))
-        .bg(rgb(0xffffff))
+        .bg(rgb(pal().surface))
         .border_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(pal().rule))
 }
 
-/// The page behind the cards.
-pub const CARD_PAGE: u32 = 0xf3f1ec;
-pub const RING_PASS: u32 = 0x2e7d4f;
-pub const RING_FIX: u32 = 0xc77a14;
-pub const RING_TRACK: u32 = 0xdad6cd;
 const RING_SIZE: f32 = 64.;
 const RING_WIDTH: f32 = 7.;
 const RING_GAP_DEGREES: f32 = 12.;
@@ -937,70 +938,240 @@ pub fn time_bar(fraction: f32) -> Div {
         .w_full()
         .h(px(4.))
         .rounded(px(2.))
-        .bg(rgb(RING_TRACK))
+        .bg(rgb(pal().ring_track))
         .child(
             div()
                 .h_full()
                 .w(relative(fraction))
                 .rounded(px(2.))
-                .bg(rgb(if fraction < 0.1 { BAD } else { RING_FIX })),
+                .bg(rgb(if fraction < 0.1 {
+                    pal().bad
+                } else {
+                    pal().warn
+                })),
         )
 }
 
-pub fn init(cx: &mut App) {
-    gpui_component::init(cx);
-    Theme::change(ThemeMode::Light, None, cx);
-    Theme::update(cx, |theme| {
-        theme.font_size = px(15.);
-        theme.primary = rgb(BLUE).into();
-        theme.primary_hover = rgb(0x1f4fa8).into();
-        theme.primary_active = rgb(0x1f4fa8).into();
-        theme.button_primary = rgb(BLUE).into();
-        theme.primary_foreground = rgb(0xffffff).into();
-        theme.radius = px(8.);
-        theme.border = rgb(FIELD_BORDER).into();
-        theme.highlight_theme = toml_highlight_theme();
-    });
+/// The theme that the windows follow now. An appearance change of the OS resolves it again.
+struct ThemeSetting(ThemeChoice);
+
+impl Global for ThemeSetting {}
+
+/// `true` for a dark appearance of the OS, with or without vibrancy.
+pub fn appearance_is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
 }
 
-pub const KEY_INK: &str = "#7A3E9D";
-pub const STRING_INK: &str = "#2E7D4F";
-pub const COMMENT_INK: &str = "#8A8478";
-pub const NUMBER_INK: &str = "#B4560E";
+/// Starts the component library with the light theme. Tests and the first draw use it.
+pub fn init(cx: &mut App) {
+    init_with(cx, ThemeChoice::Light);
+}
+
+/// Starts the component library and shows `choice`. `System` follows the appearance that the OS
+/// reports now; `watch_appearance` keeps it in step.
+pub fn init_with(cx: &mut App, choice: ThemeChoice) {
+    gpui_component::init(cx);
+    set_theme(choice, cx);
+}
+
+/// Shows `choice` in every window and keeps it for the next appearance change of the OS. A fixed
+/// choice also sets the appearance of the window frame (title bar, menus), and `System` gives the
+/// frame back to the OS.
+pub fn set_theme(choice: ThemeChoice, cx: &mut App) {
+    cx.set_global(ThemeSetting(choice));
+    cx.set_window_appearance(match choice {
+        ThemeChoice::Light => Some(WindowAppearance::Light),
+        ThemeChoice::Dark => Some(WindowAppearance::Dark),
+        ThemeChoice::System => None,
+    });
+    restyle(choice, appearance_is_dark(cx.window_appearance()), cx);
+}
+
+/// Resolves `choice` to a palette and applies it to the component library, then redraws.
+fn restyle(choice: ThemeChoice, os_dark: bool, cx: &mut App) {
+    let palette = resolve(choice, os_dark);
+    activate(palette);
+    Theme::change(
+        if palette.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    Theme::update(cx, |theme| style_components(theme, palette));
+}
+
+/// The colours that the component library takes from the palette. The light theme keeps the
+/// library's own colours for everything that it did not set before; the dark theme sets the
+/// surfaces too, because the library's dark colours belong to another design.
+fn style_components(theme: &mut Theme, p: &Palette) {
+    let color = |value: u32| Hsla::from(rgb(value));
+    theme.font_size = px(15.);
+    theme.primary = color(p.blue);
+    theme.primary_hover = color(p.blue_hover);
+    theme.primary_active = color(p.blue_hover);
+    theme.button_primary = color(p.blue);
+    theme.primary_foreground = color(p.on_fill);
+    theme.radius = px(8.);
+    theme.border = color(p.field_border);
+    if p.is_dark() {
+        theme.background = color(p.surface);
+        theme.foreground = color(p.ink);
+        theme.muted = color(p.chip);
+        theme.muted_foreground = color(p.muted);
+        theme.input = color(p.field_border);
+        theme.popover = color(p.surface);
+        theme.popover_foreground = color(p.ink);
+        theme.accent = color(p.hover);
+        theme.accent_foreground = color(p.ink);
+        theme.secondary = color(p.chip);
+        theme.secondary_hover = color(p.chip_hover);
+        theme.secondary_active = color(p.chip_hover);
+        theme.secondary_foreground = color(p.ink);
+        theme.list_hover = color(p.row_hover);
+        theme.list_active = color(p.blue_wash);
+        theme.list_active_border = color(p.blue);
+        theme.button_primary_hover = color(p.blue_hover);
+        theme.button_primary_active = color(p.blue_hover);
+        theme.button_primary_foreground = color(p.on_fill);
+        theme.switch_thumb = color(p.on_fill);
+        theme.ring = color(p.blue);
+        theme.caret = color(p.ink);
+        theme.title_bar = color(p.page);
+        theme.title_bar_border = color(p.rule);
+        theme.overlay = Hsla::from(rgba(p.scrim));
+    }
+    theme.highlight_theme = toml_highlight_theme(p);
+}
+
+/// Follows the appearance of the OS in `window` while the choice is `System`.
+pub fn watch_appearance(window: &mut Window, cx: &mut App) {
+    // The first draw of a window knows its own appearance better than the app does.
+    if cx.try_global::<ThemeSetting>().map(|setting| setting.0) == Some(ThemeChoice::System) {
+        restyle(
+            ThemeChoice::System,
+            appearance_is_dark(window.appearance()),
+            cx,
+        );
+    }
+    window
+        .observe_window_appearance(|window, cx| {
+            if cx.try_global::<ThemeSetting>().map(|setting| setting.0) == Some(ThemeChoice::System)
+            {
+                let palette = resolve(ThemeChoice::System, appearance_is_dark(window.appearance()));
+                if palette != theme::pal() {
+                    restyle(
+                        ThemeChoice::System,
+                        appearance_is_dark(window.appearance()),
+                        cx,
+                    );
+                }
+            }
+        })
+        .detach();
+}
 
 /// The code editor colours of the approved design (.k1, .s1, .c1, .n1 in design.html), applied
 /// to the tree-sitter TOML highlights.
-pub fn toml_highlight_theme() -> std::sync::Arc<gpui_component::highlighter::HighlightTheme> {
+pub fn toml_highlight_theme(
+    p: &Palette,
+) -> std::sync::Arc<gpui_component::highlighter::HighlightTheme> {
     use gpui_component::highlighter::HighlightTheme;
-    let base = HighlightTheme::default_light();
+    let base = if p.is_dark() {
+        HighlightTheme::default_dark()
+    } else {
+        HighlightTheme::default_light()
+    };
     let mut json = serde_json::to_value(&*base).expect("highlight theme as JSON");
     let style = json["style"].as_object_mut().expect("theme style");
-    style.insert("editor.background".into(), "#FBFAF7".into());
-    style.insert("editor.foreground".into(), "#16202B".into());
-    style.insert("editor.line_number".into(), "#A39C8E".into());
-    style.insert("editor.active_line.background".into(), "#F2EFE8".into());
-    style.insert("editor.active_line_number".into(), "#5B6573".into());
+    style.insert("editor.background".into(), theme::hex(p.panel).into());
+    style.insert("editor.foreground".into(), theme::hex(p.ink).into());
+    style.insert("editor.line_number".into(), theme::hex(p.faint).into());
+    style.insert(
+        "editor.active_line.background".into(),
+        theme::hex(p.editor_line).into(),
+    );
+    style.insert(
+        "editor.active_line_number".into(),
+        theme::hex(p.muted).into(),
+    );
     let syntax = style
         .entry("syntax")
         .or_insert_with(|| serde_json::json!({}))
         .as_object_mut()
         .expect("syntax colours");
-    for (name, hex) in [
-        ("type", KEY_INK),
-        ("property", KEY_INK),
-        ("string", STRING_INK),
-        ("string.special", STRING_INK),
-        ("comment", COMMENT_INK),
-        ("number", NUMBER_INK),
-        ("boolean", NUMBER_INK),
-        ("operator", "#3B4757"),
-        ("punctuation", "#3B4757"),
-        ("punctuation.bracket", "#3B4757"),
-        ("punctuation.delimiter", "#3B4757"),
+    for (name, color) in [
+        ("type", p.syn_key),
+        ("property", p.syn_key),
+        ("string", p.good),
+        ("string.special", p.good),
+        ("comment", p.syn_comment),
+        ("number", p.syn_number),
+        ("boolean", p.syn_number),
+        ("operator", p.ink_2),
+        ("punctuation", p.ink_2),
+        ("punctuation.bracket", p.ink_2),
+        ("punctuation.delimiter", p.ink_2),
     ] {
-        syntax.insert(name.into(), serde_json::json!({ "color": hex }));
+        syntax.insert(
+            name.into(),
+            serde_json::json!({ "color": theme::hex(color) }),
+        );
     }
     std::sync::Arc::new(serde_json::from_value(json).expect("highlight theme from JSON"))
+}
+
+/// The three buttons of the theme choice: "Light", "Dark" and "System", the current one filled,
+/// as the language switch shows its choices. `pick` runs with the choice that the user picks.
+pub fn theme_choices(
+    current: ThemeChoice,
+    w: &ThemeWords,
+    pick: impl Fn(ThemeChoice, &mut Window, &mut App) + 'static,
+) -> Div {
+    let pick = Rc::new(pick);
+    let choice = |value: ThemeChoice, id: &'static str, label: &'static str| {
+        let pick = pick.clone();
+        let button = Button::new(id).label(label).small();
+        let button = if value == current {
+            button.primary()
+        } else {
+            button.ghost()
+        };
+        button.on_click(move |_, window, cx| pick(value, window, cx))
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(choice(ThemeChoice::Light, "theme-light", w.light))
+        .child(choice(ThemeChoice::Dark, "theme-dark", w.dark))
+        .child(choice(ThemeChoice::System, "theme-system", w.system))
+}
+
+/// The theme choice with its label, for the top right of a screen beside the language switch.
+pub fn theme_switch(
+    current: ThemeChoice,
+    w: &ThemeWords,
+    pick: impl Fn(ThemeChoice, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(rgb(pal().muted))
+                .child(w.label),
+        )
+        .child(theme_choices(current, w, pick))
 }
 
 /// Both apps hold no background work (the scheduled job is a separate OS task), so closing the
@@ -1085,6 +1256,12 @@ pub fn set_menus(cx: &mut App, name: &str, words: &MenuWords) {
     ]);
 }
 
+/// What the app starts with: the language and the theme that it saved, or the defaults.
+pub struct Start {
+    pub lang: Lang,
+    pub theme: ThemeChoice,
+}
+
 /// `open_urls` gets the URLs that the system asks the app to open: on macOS a link of a registered
 /// scheme, at the start and while the app runs. Windows passes such a link as an argument of a new
 /// process instead, and never calls it.
@@ -1093,7 +1270,7 @@ pub fn launch<V: Render + 'static>(
     width: f32,
     height: f32,
     min_size: Option<(f32, f32)>,
-    lang: Lang,
+    start: Start,
     open_urls: impl FnMut(Vec<String>) + 'static,
     create: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) {
@@ -1102,9 +1279,9 @@ pub fn launch<V: Render + 'static>(
         .with_quit_mode(QUIT_MODE);
     app.on_open_urls(open_urls);
     app.run(move |cx| {
-        init(cx);
+        init_with(cx, start.theme);
         window_keys(cx);
-        set_menus(cx, name, &lang.words().menu);
+        set_menus(cx, name, &start.lang.words().menu);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -1120,6 +1297,7 @@ pub fn launch<V: Render + 'static>(
                 ..Default::default()
             },
             |window, cx| {
+                watch_appearance(window, cx);
                 let view = create(window, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             },
@@ -1135,6 +1313,7 @@ pub fn snapshot<V: Render + 'static>(
     name: &str,
     width: f32,
     height: f32,
+    theme: ThemeChoice,
     create: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) {
     use std::sync::Arc;
@@ -1143,7 +1322,7 @@ pub fn snapshot<V: Render + 'static>(
         Arc::new(AppAssets),
         gpui_platform::current_headless_renderer,
     );
-    cx.update(init);
+    cx.update(|cx| init_with(cx, theme));
     let handle = cx
         .open_window(size(px(width), px(height)), |window, cx| {
             let view = create(window, cx);
@@ -1169,8 +1348,8 @@ pub fn snapshot<V: Render + 'static>(
 #[cfg(test)]
 mod tests {
     use super::{
-        CheckOutcome, CheckPrompt, SIDEBAR_MIN, SIDEBAR_WIDTH, app_menu, check_outcome,
-        check_prompt, exit_line, may_check_now, ring_arcs, sidebar_max_for,
+        CheckOutcome, CheckPrompt, SIDEBAR_MIN, SIDEBAR_WIDTH, app_menu, appearance_is_dark,
+        check_outcome, check_prompt, exit_line, may_check_now, ring_arcs, sidebar_max_for,
     };
     use crate::update::{CheckError, UpdateState};
     use crate::words::{CS, EN};
@@ -1375,6 +1554,15 @@ mod tests {
         assert_eq!(six.len(), 6);
         assert!(six.windows(2).all(|pair| pair[1].0 - pair[0].1 > 0.));
         assert!(ring_arcs(0).is_empty());
+    }
+
+    #[test]
+    fn only_a_dark_appearance_of_the_os_makes_system_dark() {
+        use gpui::WindowAppearance::*;
+        assert!(appearance_is_dark(Dark));
+        assert!(appearance_is_dark(VibrantDark));
+        assert!(!appearance_is_dark(Light));
+        assert!(!appearance_is_dark(VibrantLight));
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub struct Words {
     /// The language that these words speak.
     pub lang: Lang,
     pub menu: MenuWords,
+    pub theme: ThemeWords,
     pub chrome: ChromeWords,
     pub update: UpdateWords,
     pub time: TimeWords,
@@ -82,6 +83,16 @@ pub struct MenuWords {
     pub window: &'static str,
     pub minimize: &'static str,
     pub close_window: &'static str,
+}
+
+/// The words of the appearance choice: Light, Dark or System.
+pub struct ThemeWords {
+    pub label: &'static str,
+    pub light: &'static str,
+    pub dark: &'static str,
+    pub system: &'static str,
+    /// The banner when the choice could not be saved.
+    pub save_failed: fn(&str) -> String,
 }
 
 /// The strip and status words that frame every screen.

@@ -1,6 +1,7 @@
 //! The language of the desktop apps. The client app shows Czech or English. The first start follows
 //! the system language, and a choice made in the app is saved and wins over the system from then on.
 
+use crate::theme::{self, ThemeChoice};
 use crate::words::{self, Words};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -54,6 +55,9 @@ impl Lang {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub language: Option<Lang>,
+    /// Light, Dark or System. A missing or unknown value is System.
+    #[serde(default, deserialize_with = "theme::lenient")]
+    pub theme: ThemeChoice,
 }
 
 /// `open-pact-app/settings.json` in the OS config folder, such as `~/Library/Application Support`.
@@ -186,14 +190,42 @@ pub fn save_choice(path: Option<&Path>, lang: Lang) -> Option<Failure> {
     let Some(path) = path else {
         return Some(Failure::FolderUnknown);
     };
+    // The file also holds the theme, so the save keeps the theme that is stored.
+    let kept = load(path).unwrap_or_default();
     save(
         path,
         &Settings {
             language: Some(lang),
+            theme: kept.theme,
         },
     )
     .err()
     .map(Failure::Write)
+}
+
+/// Saves `choice` as the theme at `path` and keeps the stored language. `None` means that the
+/// save worked.
+pub fn save_theme(path: Option<&Path>, choice: ThemeChoice) -> Option<Failure> {
+    let Some(path) = path else {
+        return Some(Failure::FolderUnknown);
+    };
+    let kept = load(path).unwrap_or_default();
+    save(
+        path,
+        &Settings {
+            language: kept.language,
+            theme: choice,
+        },
+    )
+    .err()
+    .map(Failure::Write)
+}
+
+/// The saved theme, or System when nothing is saved or the file cannot be read. The language
+/// start reports an unreadable file, so the theme says nothing more about it.
+pub fn start_theme(path: Option<&Path>) -> ThemeChoice {
+    path.and_then(|path| load(path).ok())
+        .map_or(ThemeChoice::System, |settings| settings.theme)
 }
 
 /// The language at start: the saved choice, else the system language. When the saved choice
@@ -232,10 +264,57 @@ mod tests {
             &path,
             &Settings {
                 language: Some(Lang::Cs),
+                ..Settings::default()
             },
         )
         .unwrap();
         assert_eq!(start_language(Some(&path)).0, Lang::Cs);
+    }
+
+    #[test]
+    fn the_theme_is_saved_beside_the_language_and_neither_save_drops_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open-pact-app").join("settings.json");
+        assert_eq!(start_theme(Some(&path)), ThemeChoice::System);
+        assert_eq!(save_theme(Some(&path), ThemeChoice::Dark), None);
+        assert_eq!(save_choice(Some(&path), Lang::Cs), None);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""theme":"dark""#), "{text}");
+        assert_eq!(
+            load(&path),
+            Ok(Settings {
+                language: Some(Lang::Cs),
+                theme: ThemeChoice::Dark
+            })
+        );
+        assert_eq!(save_theme(Some(&path), ThemeChoice::Light), None);
+        assert_eq!(start_language(Some(&path)).0, Lang::Cs);
+        assert_eq!(start_theme(Some(&path)), ThemeChoice::Light);
+        assert_eq!(
+            save_theme(None, ThemeChoice::Dark),
+            Some(Failure::FolderUnknown)
+        );
+    }
+
+    #[test]
+    fn an_unknown_theme_is_system_and_does_not_damage_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for text in [
+            r#"{"language":"cs","theme":"sepia"}"#,
+            r#"{"language":"cs","theme":7}"#,
+            r#"{"language":"cs"}"#,
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(
+                load(&path),
+                Ok(Settings {
+                    language: Some(Lang::Cs),
+                    theme: ThemeChoice::System
+                }),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -318,6 +397,7 @@ mod tests {
         let path = folder.join("settings.json");
         let settings = Settings {
             language: Some(Lang::En),
+            theme: ThemeChoice::System,
         };
         save(&path, &settings).unwrap();
         assert_eq!(load(&path), Ok(settings));
@@ -336,6 +416,7 @@ mod tests {
             &path,
             &Settings {
                 language: Some(Lang::En),
+                theme: ThemeChoice::System,
             },
         )
         .unwrap();
@@ -343,6 +424,7 @@ mod tests {
             &path,
             &Settings {
                 language: Some(Lang::Cs),
+                theme: ThemeChoice::System,
             },
         )
         .unwrap();
@@ -367,6 +449,7 @@ mod tests {
                             &path,
                             &Settings {
                                 language: Some(language),
+                                theme: ThemeChoice::System,
                             },
                         )
                         .unwrap();
@@ -389,6 +472,7 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         let settings = Settings {
             language: Some(Lang::Cs),
+            theme: ThemeChoice::System,
         };
         assert!(save(&path, &settings).is_err());
         assert_eq!(

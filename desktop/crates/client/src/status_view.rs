@@ -35,7 +35,7 @@ fn column_of(label: &str, value: String, color: u32, under: Option<String>) -> D
         .child(
             div()
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(label.to_owned()),
         )
         .child(
@@ -46,7 +46,12 @@ fn column_of(label: &str, value: String, color: u32, under: Option<String>) -> D
                 .child(value),
         )
         .when_some(under, |column, text| {
-            column.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+            column.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(pal().muted))
+                    .child(text),
+            )
         })
 }
 
@@ -60,9 +65,11 @@ fn card_row(key: impl IntoElement, value: impl IntoElement, last: bool, narrow: 
         .py(px(10.))
         // A narrow window puts the value under its label.
         .when(narrow, |row| row.flex_col().items_start().gap_1())
-        .when(!last, |row| row.border_b_1().border_color(rgb(RULE_2)))
+        .when(!last, |row| {
+            row.border_b_1().border_color(rgb(pal().rule_2))
+        })
         .child(key)
-        .child(div().min_w_0().text_color(rgb(INK_2)).child(value))
+        .child(div().min_w_0().text_color(rgb(pal().ink_2)).child(value))
 }
 
 impl AppView {
@@ -137,19 +144,19 @@ impl AppView {
         });
         let total = rules.max(status.issues.len());
         let fix_color = if refused || head.tone == Tone::Bad {
-            BAD
+            pal().bad
         } else {
-            RING_FIX
+            pal().warn
         };
         let colors: Vec<u32> = if head.tone == Tone::Idle {
-            vec![RING_TRACK; total.max(1)]
+            vec![pal().ring_track; total.max(1)]
         } else if total == 0 {
             vec![fix_color]
         } else {
             (0..total)
                 .map(|index| {
                     if index < total - to_fix {
-                        RING_PASS
+                        pal().good
                     } else {
                         fix_color
                     }
@@ -162,13 +169,17 @@ impl AppView {
             Icon::new(IconName::Check)
                 .w(px(28.))
                 .h(px(28.))
-                .text_color(rgb(RING_PASS))
+                .text_color(rgb(pal().good))
                 .into_any_element()
         } else {
             div()
                 .text_size(px(22.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if fix_color == BAD { 0x8c1d17 } else { 0x7a4708 }))
+                .text_color(rgb(if fix_color == pal().bad {
+                    pal().bad_ink
+                } else {
+                    pal().warn_ink
+                }))
                 .child(to_fix.to_string())
                 .into_any_element()
         };
@@ -190,7 +201,7 @@ impl AppView {
                             div()
                                 .text_size(px(20.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(pal().ink))
                                 .child(head.heading),
                         )
                         .when(!head.detail.is_empty(), |text| {
@@ -324,7 +335,7 @@ impl AppView {
                             Icon::new(IconName::Timer)
                                 .flex_none()
                                 .size_4()
-                                .text_color(rgb(INK_2)),
+                                .text_color(rgb(pal().ink_2)),
                         )
                         .child(
                             div()
@@ -489,7 +500,7 @@ impl AppView {
                                     // The line wraps inside the column, also at the narrowest window.
                                     .w_full()
                                     .min_w_0()
-                                    .text_color(rgb(if good { RING_PASS } else { BAD }))
+                                    .text_color(rgb(if good { pal().good } else { pal().bad }))
                                     .child(text),
                             )
                         }),
@@ -504,7 +515,7 @@ impl AppView {
                     every = every.child(row(
                         name,
                         div()
-                            .text_color(rgb(if ok { 0x2e7d4f } else { BAD }))
+                            .text_color(rgb(if ok { pal().good } else { pal().bad }))
                             .child(value),
                     ));
                 }
@@ -619,14 +630,14 @@ impl AppView {
                         Icon::new(item_icon(item.control.as_deref(), item.action))
                             .flex_none()
                             .size_4()
-                            .text_color(rgb(INK_2)),
+                            .text_color(rgb(pal().ink_2)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(pal().ink))
                             .child(item.title.clone()),
                     )
                     .when(!waiting, |head| {
@@ -638,7 +649,7 @@ impl AppView {
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(RING_PASS))
+                        .text_color(rgb(pal().good))
                         .child(w.issue.fixed_waiting),
                 )
             });
@@ -654,13 +665,13 @@ impl AppView {
                         .child(column_of(
                             w.issue.now_label,
                             rows.now_value.clone(),
-                            if rows.fixed { RING_PASS } else { BAD },
+                            if rows.fixed { pal().good } else { pal().bad },
                             Some((w.issue.checked_at)(&rows.now_checked)),
                         ))
                         .child(column_of(
                             w.issue.required_label,
                             rows.required_value.clone(),
-                            INK,
+                            pal().ink,
                             None,
                         ))
                         .when_some(button, |columns, button| {
@@ -668,14 +679,29 @@ impl AppView {
                         }),
                 )
                 .when_some(rows.lock_sum.clone(), |card, text| {
-                    card.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(pal().muted))
+                            .child(text),
+                    )
                 })
                 .when_some(rows.company.clone(), |card, text| {
-                    card.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(pal().muted))
+                            .child(text),
+                    )
                 }),
             None => card
                 .when_some(item.lock_now.clone(), |card, text| {
-                    card.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(text))
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(pal().muted))
+                            .child(text),
+                    )
                 })
                 .when_some(button, |card, button| card.child(actions().child(button))),
         };
@@ -684,9 +710,9 @@ impl AppView {
                 div()
                     .pt(px(10.))
                     .border_t_1()
-                    .border_color(rgb(RULE_2))
+                    .border_color(rgb(pal().rule_2))
                     .text_size(px(13.))
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(fix),
             )
         })

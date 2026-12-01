@@ -23,6 +23,7 @@ use runner::{
     rejection::{held_manifest, requirement_label, result_value},
     status_text::*,
     text::*,
+    theme::ThemeChoice,
     update::{self, Platform, UpdateState},
     words::{OpenStep, Words, library_text, policy_text},
 };
@@ -779,6 +780,10 @@ struct AppView {
     /// Why the saved language choice could not be read at start. The window shows the system
     /// language instead. A save that works clears it, because the file is written again.
     language_load: Option<lang::Failure>,
+    /// Light, Dark or System, as the user chose it.
+    theme: ThemeChoice,
+    /// Why the last save of the theme choice failed. A save that works clears it.
+    theme_save: Option<lang::Failure>,
     /// The zip copy of this app that an earlier install left behind, when this one is the package.
     old_copy: Option<PathBuf>,
     /// The client uninstall has a step to do here. The invitation screen offers the removal then.
@@ -842,6 +847,8 @@ impl AppView {
             lang: Lang::En,
             language_save: None,
             language_load: None,
+            theme: ThemeChoice::System,
+            theme_save: None,
             old_copy: None,
             removable: false,
             package: false,
@@ -887,6 +894,15 @@ impl AppView {
             self.language_load = None;
         }
         self.language_save = failure;
+        cx.notify();
+    }
+
+    /// Shows the window in `theme` and saves the choice. A save that fails keeps `theme` for this
+    /// run, and the banner says why.
+    fn set_theme(&mut self, theme: ThemeChoice, cx: &mut Context<Self>) {
+        self.theme = theme;
+        runner::desktop::set_theme(theme, cx);
+        self.theme_save = lang::save_theme(lang::settings_path().as_deref(), theme);
         cx.notify();
     }
 
@@ -1602,8 +1618,8 @@ impl AppView {
             view = view
                 .child(banner(
                     (w.status.other_copy)(&copy.path.display().to_string(), &runs_only),
-                    BLUE_INK,
-                    BLUE_WASH,
+                    pal().blue_ink,
+                    pal().blue_wash,
                 ))
                 .child(
                     div()
@@ -1701,7 +1717,11 @@ impl AppView {
                 let location = self.installed.display().to_string();
                 column()
                     .child(title(w.screen.install_title))
-                    .child(div().text_color(rgb(INK_2)).child(w.screen.install_intro))
+                    .child(
+                        div()
+                            .text_color(rgb(pal().ink_2))
+                            .child(w.screen.install_intro),
+                    )
                     .child(
                         table()
                             .child(row(
@@ -1757,7 +1777,7 @@ impl AppView {
                 .child(title(w.screen.join_title))
                 .child(
                     div()
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(w.link.invitation_instruction),
                 )
                 .child(
@@ -1792,7 +1812,11 @@ impl AppView {
             Screen::Unreadable => column()
                 .gap(px(14.))
                 .child(title(w.link.unreadable_title))
-                .child(div().text_color(rgb(INK_2)).child(w.link.unreadable_body))
+                .child(
+                    div()
+                        .text_color(rgb(pal().ink_2))
+                        .child(w.link.unreadable_body),
+                )
                 .child(actions().child(self.action(
                     "check-again",
                     w.link.check_again,
@@ -1801,7 +1825,7 @@ impl AppView {
                 ))),
             Screen::Review(preview, reviewed) => {
                 let matches = preview.company.matches_invitation;
-                let key_color = rgb(if matches { 0x2e7d4f } else { BAD });
+                let key_color = rgb(if matches { pal().good } else { pal().bad });
                 let shown = if self.all_controls { usize::MAX } else { 5 };
                 let mut checks = table();
                 for control in preview.controls.iter().take(shown) {
@@ -1852,7 +1876,11 @@ impl AppView {
                                     .px(px(7.))
                                     .py(px(2.))
                                     .rounded(px(5.))
-                                    .bg(rgb(if matches { 0xe5f2ea } else { BAD_WASH }))
+                                    .bg(rgb(if matches {
+                                        pal().good_wash
+                                    } else {
+                                        pal().bad_wash
+                                    }))
                                     .font_family(mono())
                                     .text_size(px(12.))
                                     .child(preview.company.key_fingerprint.clone()),
@@ -1916,7 +1944,7 @@ impl AppView {
                 .child(title(w.screen.needs_admin_title))
                 .child(
                     div()
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child((w.screen.needs_admin_body)(
                             if self.restart_link(cx).is_some() {
                                 w.link.reopens_with_invitation
@@ -1976,7 +2004,7 @@ impl AppView {
                 column()
                     .gap(px(14.))
                     .child(title(w.remove.title))
-                    .child(div().text_color(rgb(INK_2)).child(w.remove.intro))
+                    .child(div().text_color(rgb(pal().ink_2)).child(w.remove.intro))
                     .child(if nothing {
                         note(w.remove.nothing_left).into_any_element()
                     } else {
@@ -2008,7 +2036,7 @@ impl AppView {
                 .child(title(w.remove.lost_title))
                 .child(
                     div()
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child((w.remove.lost_body)(&library_text(w, &error))),
                 )
                 .child(
@@ -2059,7 +2087,11 @@ impl AppView {
             Screen::Approve(approved) => column()
                 .gap(px(14.))
                 .child(title(w.setup.approve_title))
-                .child(div().text_color(rgb(INK_2)).child(w.setup.approve_body))
+                .child(
+                    div()
+                        .text_color(rgb(pal().ink_2))
+                        .child(w.setup.approve_body),
+                )
                 .child(plan_list(
                     w.setup.approve_heading,
                     approved
@@ -2122,7 +2154,7 @@ impl AppView {
                             .gap_4()
                             .py(px(9.))
                             .border_b_1()
-                            .border_color(rgb(RULE_2))
+                            .border_color(rgb(pal().rule_2))
                             .when(self.narrow, |row| row.flex_col().items_stretch().gap_1())
                             // The name keeps room for its words, and a long one wraps inside that room.
                             .child(
@@ -2137,8 +2169,8 @@ impl AppView {
                                     .flex()
                                     .gap_2()
                                     .when(self.narrow, |value| value.flex_col().gap_1())
-                                    .child(div().min_w_0().text_color(rgb(INK_2)).child(now))
-                                    .child(div().min_w_0().text_color(rgb(MUTED)).child(was)),
+                                    .child(div().min_w_0().text_color(rgb(pal().ink_2)).child(now))
+                                    .child(div().min_w_0().text_color(rgb(pal().muted)).child(was)),
                             ),
                     );
                 }
@@ -2194,7 +2226,7 @@ fn rejection_panel(w: &Words, check: &ClaimReport) -> Div {
             .px_4()
             .py(px(10.))
             .border_t_1()
-            .border_color(rgb(RULE_2))
+            .border_color(rgb(pal().rule_2))
             .child(
                 div()
                     .flex_none()
@@ -2202,7 +2234,7 @@ fn rejection_panel(w: &Words, check: &ClaimReport) -> Div {
                     .mt(px(7.))
                     .flex()
                     .justify_center()
-                    .child(dot(BAD).size(px(8.))),
+                    .child(dot(pal().bad).size(px(8.))),
             )
             .child(
                 div()
@@ -2215,7 +2247,7 @@ fn rejection_panel(w: &Words, check: &ClaimReport) -> Div {
                         div()
                             .when(readable, |name| name.font_weight(FontWeight::SEMIBOLD))
                             .when(!readable, |name| {
-                                name.text_size(px(14.)).text_color(rgb(INK_2))
+                                name.text_size(px(14.)).text_color(rgb(pal().ink_2))
                             })
                             .child(row.name),
                     )
@@ -2223,7 +2255,7 @@ fn rejection_panel(w: &Words, check: &ClaimReport) -> Div {
                         item.child(
                             div()
                                 .text_size(px(14.))
-                                .text_color(rgb(INK_2))
+                                .text_color(rgb(pal().ink_2))
                                 .child(detail),
                         )
                     }),
@@ -2238,7 +2270,7 @@ fn rejection_panel(w: &Words, check: &ClaimReport) -> Div {
         .flex_col()
         .rounded(px(10.))
         .border_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(pal().rule))
         .child(
             div()
                 .flex()
@@ -2246,7 +2278,7 @@ fn rejection_panel(w: &Words, check: &ClaimReport) -> Div {
                 .gap_3()
                 .px_4()
                 .py_3()
-                .child(dot(BAD))
+                .child(dot(pal().bad))
                 .child(
                     div()
                         .flex()
@@ -2280,11 +2312,11 @@ fn step_view(w: &Words, event: &JoinStep) -> Div {
             .flex_none()
             .mt(px(2.))
             .rounded_full()
-            .bg(rgb(0x2e7d4f))
+            .bg(rgb(pal().good_fill))
             .flex()
             .items_center()
             .justify_center()
-            .text_color(rgb(0xffffff))
+            .text_color(rgb(pal().on_fill))
             .text_size(px(11.))
             .font_weight(FontWeight::BOLD)
             .child("✓")
@@ -2295,7 +2327,7 @@ fn step_view(w: &Words, event: &JoinStep) -> Div {
             .mt(px(2.))
             .rounded_full()
             .border_2()
-            .border_color(rgb(BLUE))
+            .border_color(rgb(pal().blue))
     };
     div().flex().gap_3().items_start().child(icon).child(
         column()
@@ -2318,7 +2350,7 @@ fn plan_list(heading: &str, lines: Vec<String>) -> Div {
                     div()
                         .flex_none()
                         .w(px(22.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(pal().muted))
                         .child(format!("{}.", at + 1)),
                 )
                 .child(
@@ -2326,7 +2358,7 @@ fn plan_list(heading: &str, lines: Vec<String>) -> Div {
                         .flex_1()
                         .min_w_0()
                         .text_size(px(14.))
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(text),
                 )
         }))
@@ -2612,9 +2644,22 @@ impl Render for AppView {
         // The status button took the flag if it was drawn; on another screen it lapses.
         self.refocus_check = false;
         let entity = cx.entity();
-        let switch = language_switch(self.lang, move |lang, _, cx| {
-            entity.update(cx, |view, cx| view.set_language(lang, cx));
+        let language = language_switch(self.lang, {
+            let entity = entity.clone();
+            move |lang, _, cx| entity.update(cx, |view, cx| view.set_language(lang, cx))
         });
+        let appearance = theme_switch(self.theme, &w.theme, move |theme, _, cx| {
+            entity.update(cx, |view, cx| view.set_theme(theme, cx));
+        });
+        let switch = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_x_4()
+            .gap_y_1()
+            .child(appearance)
+            .child(language);
         // One readable column, centred, so a wide or full-screen window does not stretch lines.
         let mut page = column()
             .w_full()
@@ -2625,8 +2670,8 @@ impl Render for AppView {
         if let Some(old) = &self.old_copy {
             page = page.child(banner(
                 (w.chrome.old_zip_copy)(&old.display().to_string()),
-                BLUE_INK,
-                BLUE_WASH,
+                pal().blue_ink,
+                pal().blue_wash,
             ));
         }
         if let Some(copies) = self.copies_view(cx) {
@@ -2643,20 +2688,27 @@ impl Render for AppView {
             }));
         }
         if let Some(text) = self.error_text() {
-            page = page.child(banner(text, BAD, BAD_WASH));
+            page = page.child(banner(text, pal().bad, pal().bad_wash));
         }
         if let Some(failure) = &self.language_save {
             page = page.child(banner(
                 (w.chrome.save_failed)(&failure.text(w)),
-                BAD,
-                BAD_WASH,
+                pal().bad,
+                pal().bad_wash,
+            ));
+        }
+        if let Some(failure) = &self.theme_save {
+            page = page.child(banner(
+                (w.theme.save_failed)(&failure.text(w)),
+                pal().bad,
+                pal().bad_wash,
             ));
         }
         if let Some(failure) = &self.language_load {
             page = page.child(banner(
                 (w.chrome.load_failed)(&failure.text(w)),
-                BAD,
-                BAD_WASH,
+                pal().bad,
+                pal().bad_wash,
             ));
         }
         let banner = update_banner(
@@ -2671,9 +2723,9 @@ impl Render for AppView {
         // The cards of the status screen lie on a warm page; every other screen stays white.
         let page_color = match &self.screen {
             Screen::Status(status) if status.approval.state != Some(DeviceStatus::Revoked) => {
-                CARD_PAGE
+                pal().card_page
             }
-            _ => 0xffffff,
+            _ => pal().page,
         };
         let page = div()
             .id("client")
@@ -2691,7 +2743,7 @@ impl Render for AppView {
             .flex()
             .flex_col()
             .bg(rgb(page_color))
-            .text_color(rgb(INK))
+            .text_color(rgb(pal().ink))
             .text_size(px(15.))
             .children(banner)
             .child(page)
@@ -2717,6 +2769,7 @@ fn main() {
     runner::tool_path();
     let runner = Runner::default();
     let (lang, language_load) = lang::start_language(lang::settings_path().as_deref());
+    let theme = lang::start_theme(lang::settings_path().as_deref());
     let engine = Engine::start(lang.words()).expect("the background runtime");
     // Join links reach the app as an argument (a new process, on Windows) or from the system while
     // it runs (macOS). Both go to the window through one channel.
@@ -2775,7 +2828,7 @@ fn main() {
         520.,
         680.,
         Some((MIN_WIDTH, MIN_HEIGHT)),
-        lang,
+        Start { lang, theme },
         open_urls,
         move |window, cx| {
             cx.new(|cx| {
@@ -2789,6 +2842,7 @@ fn main() {
                     cx,
                 );
                 app.lang = lang;
+                app.theme = theme;
                 app.language_load = language_load;
                 app.old_copy = old_copy;
                 app.package = package;
@@ -3132,7 +3186,18 @@ fn snapshots(output: PathBuf) {
             "client-b-fix" | "client-b-fix-cs" => (520., 1500.),
             _ => (520., 740.),
         };
-        snapshot(&output, name, width, height, |window, cx| {
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        // The Czech variants only change words, so one dark shot of each screen is enough.
+        if theme == ThemeChoice::Dark && name.ends_with("-cs") {
+            continue;
+        }
+        let shot = if theme == ThemeChoice::Dark {
+            format!("{name}-dark")
+        } else {
+            name.to_owned()
+        };
+        let screen = screen.clone();
+        snapshot(&output, &shot, width, height, theme, |window, cx| {
             cx.new(|cx| {
                     let mut app = AppView::new(
                         screen,
@@ -3144,6 +3209,7 @@ fn snapshots(output: PathBuf) {
                         cx,
                     );
                     app.clock = Some("2026-11-16T15:00:00Z".into());
+                    app.theme = theme;
                     app.lang = if name.ends_with("-cs") {
                         Lang::Cs
                     } else {
@@ -3283,6 +3349,7 @@ fn snapshots(output: PathBuf) {
                     app
                 })
         });
+        }
     }
 }
 

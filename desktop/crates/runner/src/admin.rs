@@ -25,6 +25,9 @@ pub struct Settings {
     /// Empty means search PATH for kubectl.
     #[serde(default)]
     pub kubectl: String,
+    /// Light, Dark or System. A missing or unknown value is System.
+    #[serde(default, deserialize_with = "crate::theme::lenient")]
+    pub theme: crate::theme::ThemeChoice,
 }
 
 impl Default for Settings {
@@ -33,6 +36,7 @@ impl Default for Settings {
             context: String::new(),
             namespace: "open-pact".into(),
             kubectl: String::new(),
+            theme: crate::theme::ThemeChoice::System,
         }
     }
 }

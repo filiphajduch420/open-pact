@@ -6,8 +6,6 @@ use runner::results::{
     ResultFilter,
 };
 
-const PANEL_BG: u32 = 0xfbfaf7;
-const ROW_HOVER: u32 = 0xfaf8f4;
 const ALL_DEVICES: &str = "All devices";
 
 /// What a gateway command answered, as the screen shows it.
@@ -366,7 +364,7 @@ impl AppView {
             Fetch::Idle => div().into_any_element(),
             Fetch::Loading => note("Loading results...").into_any_element(),
             Fetch::Failed(error) if error == OLD_GATEWAY => {
-                banner(error.clone(), 0x7a4708, 0xfbeedc).into_any_element()
+                banner(error.clone(), pal().warn_ink, pal().warn_wash).into_any_element()
             }
             Fetch::Failed(error) => error_block(error.clone()).into_any_element(),
             Fetch::Ready(list) if list.claims.is_empty() => self.no_results(cx).into_any_element(),
@@ -393,7 +391,11 @@ impl AppView {
                 view.child(runs("runs", state.command.clone()))
             })
             .children(self.status.clone().map(note))
-            .children(self.error.clone().map(|error| banner(error, BAD, BAD_WASH)))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| banner(error, pal().bad, pal().bad_wash)),
+            )
     }
 
     fn no_results(&self, cx: &Context<Self>) -> Div {
@@ -404,7 +406,7 @@ impl AppView {
             .items_start()
             .child(
                 div()
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child("No results for these filters."),
             )
             .child(
@@ -423,10 +425,10 @@ impl AppView {
             .gap_3()
             .py(px(10.))
             .border_b_1()
-            .border_color(rgb(RULE_2))
+            .border_color(rgb(pal().rule_2))
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(MUTED))
+            .text_color(rgb(pal().muted))
             .child(div().w(px(140.)).flex_none().child("Time"))
             .child(div().flex_1().min_w_0().child("Device"))
             .child(div().w(px(100.)).flex_none().child("Result"))
@@ -455,12 +457,16 @@ impl AppView {
             .mx(px(-10.))
             .py(px(10.))
             .border_b_1()
-            .border_color(rgb(RULE_2))
+            .border_color(rgb(pal().rule_2))
             .cursor_pointer()
             .when(selected, |row| {
-                row.bg(rgb(BLUE_WASH)).rounded(px(8.)).border_color(rgba(0))
+                row.bg(rgb(pal().blue_wash))
+                    .rounded(px(8.))
+                    .border_color(rgba(0))
             })
-            .when(!selected, |row| row.hover(|hover| hover.bg(rgb(ROW_HOVER))))
+            .when(!selected, |row| {
+                row.hover(|hover| hover.bg(rgb(pal().row_hover)))
+            })
             .child(
                 div()
                     .w(px(140.))
@@ -478,7 +484,7 @@ impl AppView {
                         div()
                             .font_family(mono())
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(pal().muted))
                             .child(claim.code()),
                     ),
             )
@@ -495,7 +501,7 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(claim.failed_text()),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.open_claim(id, window, cx)))
@@ -513,8 +519,8 @@ impl AppView {
             .overflow_y_scroll()
             .p(px(22.))
             .border_l_1()
-            .border_color(rgb(RULE))
-            .bg(rgb(PANEL_BG));
+            .border_color(rgb(pal().rule))
+            .bg(rgb(pal().panel));
         let header = div()
             .flex()
             .items_center()
@@ -547,16 +553,22 @@ fn fact(name: &'static str, value: impl IntoElement) -> Div {
         .gap_3()
         .py(px(6.))
         .border_b_1()
-        .border_color(rgb(RULE_2))
+        .border_color(rgb(pal().rule_2))
         .child(
             div()
                 .w(px(96.))
                 .flex_none()
                 .text_size(px(13.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(name),
         )
-        .child(div().flex_1().min_w_0().text_color(rgb(INK_2)).child(value))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(rgb(pal().ink_2))
+                .child(value),
+        )
 }
 
 fn detail_body(detail: &ClaimDetail) -> Div {
@@ -576,7 +588,7 @@ fn detail_body(detail: &ClaimDetail) -> Div {
             div()
                 .font_family(mono())
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(detail.code()),
         );
     let mut body = column()
@@ -625,7 +637,7 @@ fn control_block(control: &ClaimControl) -> Div {
         .gap(px(3.))
         .pb(px(10.))
         .border_b_1()
-        .border_color(rgb(RULE_2))
+        .border_color(rgb(pal().rule_2))
         .child(
             div()
                 .flex()

@@ -183,6 +183,8 @@ struct AppView {
     ttl: String,
     update: UpdateState,
     results: ResultsView,
+    /// Light, Dark or System, as the user chose it.
+    theme: ThemeChoice,
 }
 
 impl AppView {
@@ -254,7 +256,7 @@ impl AppView {
         let fv = FormState::new(window, cx);
         let results = ResultsView::new(window, cx);
         Self {
-            admin: Admin::new(Runner::default(), settings),
+            admin: Admin::new(Runner::default(), settings.clone()),
             screen: Screen::Setup,
             dialog: None,
             cluster,
@@ -288,7 +290,23 @@ impl AppView {
             ttl: "72h".into(),
             update: UpdateState::None,
             results,
+            theme: settings.theme,
         }
+    }
+
+    /// Shows and saves the theme. The file keeps its other settings. A save that fails keeps the
+    /// theme for this run, and the error line says why.
+    fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
+        self.theme = choice;
+        set_theme(choice, cx);
+        let saved = Settings::load().and_then(|mut settings| {
+            settings.theme = choice;
+            settings.save()
+        });
+        self.error = saved
+            .err()
+            .map(|error| (words::ADMIN.theme.save_failed)(&error));
+        cx.notify();
     }
 
     /// The kubectl program from the field, as saved settings would use it.
@@ -432,6 +450,7 @@ impl AppView {
                 text(&self.namespace_text)
             },
             kubectl: text(&self.kubectl_input),
+            theme: self.theme,
         }
     }
 
@@ -601,10 +620,16 @@ impl AppView {
             "Open folder"
         };
         let mut view = column().max_w(px(640.)).gap(px(14.)).child(title("Where is your gateway?"))
-            .child(div().text_color(rgb(INK_2)).child("The admin app uses your kubectl access. It saves a local backup before each manifest change and syncs the server history."))
+            .child(div().text_color(rgb(pal().ink_2)).child("The admin app uses your kubectl access. It saves a local backup before each manifest change and syncs the server history."))
             .child(column().gap_1p5().child(label("Cluster")).child(cluster).when_some(cluster_line, |field, line| field.child(muted(line))))
             .child(column().gap_1p5().child(label("Namespace")).child(namespace).when_some(namespace_line, |field, line| field.child(muted(line))))
-            .child(column().gap_1p5().child(label("kubectl path (optional)")).child(Input::new(&self.kubectl_input)));
+            .child(column().gap_1p5().child(label("kubectl path (optional)")).child(Input::new(&self.kubectl_input)))
+            .child(column().gap_1p5().child(label(words::ADMIN.theme.label)).child({
+                let entity = cx.entity();
+                theme_choices(self.theme, &words::ADMIN.theme, move |choice, _, cx| {
+                    entity.update(cx, |view, cx| view.set_theme(choice, cx));
+                })
+            }));
         if self.overview.is_some() {
             let folder = self.admin.backup_dir();
             view = view.child(
@@ -622,7 +647,7 @@ impl AppView {
                                     .min_w_0()
                                     .font_family(mono())
                                     .text_size(px(12.))
-                                    .text_color(rgb(INK_2))
+                                    .text_color(rgb(pal().ink_2))
                                     .child(folder.display().to_string()),
                             )
                             .child(
@@ -672,8 +697,13 @@ impl AppView {
                 .px(px(14.))
                 .py(px(12.))
                 .border_r_1()
-                .border_color(rgb(RULE))
-                .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(name))
+                .border_color(rgb(pal().rule))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(pal().muted))
+                        .child(name),
+                )
                 .child(value.mt(px(2.)))
         };
         let fact = |text: String| {
@@ -704,7 +734,7 @@ impl AppView {
                     .overflow_hidden()
                     .rounded(px(10.))
                     .border_1()
-                    .border_color(rgb(RULE))
+                    .border_color(rgb(pal().rule))
                     .child(
                         cell(
                             "Version",
@@ -779,7 +809,7 @@ impl AppView {
                 )
                 .id(("latest-result", index))
                 .cursor_pointer()
-                .hover(|row| row.bg(rgb(0xfaf8f4)))
+                .hover(|row| row.bg(rgb(pal().row_hover)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_device_results(code.clone(), window, cx);
                 })),
@@ -842,7 +872,7 @@ impl AppView {
             readable_local(&runner::words::EN, &history.synced_at)
         )));
         for warning in &history.warnings {
-            view = view.child(banner(warning.clone(), BAD, BAD_WASH));
+            view = view.child(banner(warning.clone(), pal().bad, pal().bad_wash));
         }
         let mut versions = table();
         for (i, version) in history.versions.iter().enumerate() {
@@ -1000,7 +1030,7 @@ impl AppView {
                     .items_center()
                     .gap_3()
                     .cursor_pointer()
-                    .hover(|row| row.bg(rgb(0xfaf8f4)))
+                    .hover(|row| row.bg(rgb(pal().row_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.busy || this.dialog.is_some() {
                             return;
@@ -1046,7 +1076,7 @@ impl AppView {
                         .gap_3()
                         .py(px(10.))
                         .border_b_1()
-                        .border_color(rgb(RULE_2))
+                        .border_color(rgb(pal().rule_2))
                         .child(info)
                         .child(div().w(px(90.)).flex().justify_end().children(action)),
                 );
@@ -1241,8 +1271,8 @@ impl AppView {
                 if let Some(invitation) = invitation {
                     let text = invitation.invitation.clone();
                     view = view.child(column().gap_1p5().child(label("Send this line to the person"))
-                            .child(div().px(px(12.)).py(px(10.)).rounded(px(8.)).border_1().border_color(rgb(FIELD_BORDER)).font_family(mono()).text_size(px(12.5)).child(invitation.invitation)))
-                        .child(div().flex().flex_wrap().items_center().gap_1p5().text_size(px(13.)).text_color(rgb(MUTED))
+                            .child(div().px(px(12.)).py(px(10.)).rounded(px(8.)).border_1().border_color(rgb(pal().field_border)).font_family(mono()).text_size(px(12.5)).child(invitation.invitation)))
+                        .child(div().flex().flex_wrap().items_center().gap_1p5().text_size(px(13.)).text_color(rgb(pal().muted))
                             .child(div().min_w_0().child(format!("Expires {}. Tell them the company key fingerprint by another channel if they ask:", readable_local(&runner::words::EN, &invitation.expires_at))))
                             .child(code(invitation.company_key_fingerprint)))
                         .child(actions().child(close).child(Button::new("copy").label("Copy invitation").primary().on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))))));
@@ -1281,8 +1311,8 @@ impl AppView {
             .w(px(520.))
             .rounded(px(12.))
             .border_1()
-            .border_color(rgb(RULE))
-            .bg(rgb(0xffffff))
+            .border_color(rgb(pal().rule))
+            .bg(rgb(pal().surface))
             .shadow_lg()
             .child(
                 div()
@@ -1301,10 +1331,10 @@ fn result_header() -> Div {
         .gap_3()
         .py(px(10.))
         .border_b_1()
-        .border_color(rgb(RULE_2))
+        .border_color(rgb(pal().rule_2))
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .child(div().w(px(160.)).flex_none().child("Time"))
         .child(div().w(px(220.)).flex_none().child("Device"))
         .child(div().w(px(190.)).flex_none().child("Result"))
@@ -1317,7 +1347,7 @@ fn result_row(time: String, device: Div, result: &str, reasons: String) -> Div {
         .gap_3()
         .py(px(10.))
         .border_b_1()
-        .border_color(rgb(RULE_2))
+        .border_color(rgb(pal().rule_2))
         .child(div().w(px(160.)).flex_none().child(time))
         .child(
             div()
@@ -1339,7 +1369,7 @@ fn result_row(time: String, device: Div, result: &str, reasons: String) -> Div {
                 .flex_1()
                 .min_w_0()
                 .text_size(px(13.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(reasons),
         )
 }
@@ -1456,7 +1486,7 @@ fn detail_row(label: &'static str, value: impl IntoElement) -> Div {
             div()
                 .w(px(120.))
                 .flex_none()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(pal().muted))
                 .child(label),
         )
         .child(div().flex_1().min_w_0().child(value))
@@ -1469,10 +1499,10 @@ fn device_header() -> Div {
         .gap_3()
         .py(px(10.))
         .border_b_1()
-        .border_color(rgb(RULE_2))
+        .border_color(rgb(pal().rule_2))
         .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .child(div().w(px(140.)).flex_none().child("Device code"))
         .child(div().flex_1().child("Note"))
         .child(div().w(px(160.)).child("Last result"))
@@ -1488,19 +1518,19 @@ fn diff_view(diff: &str) -> Stateful<Div> {
         .py(px(10.))
         .rounded(px(10.))
         .border_1()
-        .border_color(rgb(RULE))
-        .bg(rgb(0xfbfaf7))
+        .border_color(rgb(pal().rule))
+        .bg(rgb(pal().panel))
         .font_family(mono())
         .text_size(px(12.5))
         .children(diff.lines().map(|line| {
             let (background, color) = if line.starts_with('+') && !line.starts_with("+++") {
-                (0xe7f3eb, INK)
+                (pal().good_row, pal().ink)
             } else if line.starts_with('-') && !line.starts_with("---") {
-                (0xfbe9e7, INK)
+                (pal().bad_row, pal().ink)
             } else if line.starts_with("@@") || line.starts_with("+++") || line.starts_with("---") {
-                (0xfbfaf7, MUTED)
+                (pal().panel, pal().muted)
             } else {
-                (0xfbfaf7, INK_2)
+                (pal().panel, pal().ink_2)
             };
             div()
                 .px(px(12.))
@@ -1516,10 +1546,10 @@ fn diff_view(diff: &str) -> Stateful<Div> {
 
 fn tone_text(tone: Tone) -> u32 {
     match tone {
-        Tone::Good => 0x2e7d4f,
-        Tone::Warn => 0x9a5b0c,
-        Tone::Bad => BAD,
-        _ => INK_2,
+        Tone::Good => pal().good,
+        Tone::Warn => pal().warn_text,
+        Tone::Bad => pal().bad,
+        _ => pal().ink_2,
     }
 }
 
@@ -1551,7 +1581,7 @@ impl AppView {
             .pl(px(6.))
             .pt(px(12.))
             .border_t_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(pal().rule))
             .child(
                 div()
                     .flex_none()
@@ -1568,9 +1598,10 @@ impl AppView {
                     .min_w_0()
                     .gap(px(1.))
                     .child(
-                        line(settings.context.clone(), INK, 12.5).font_weight(FontWeight::MEDIUM),
+                        line(settings.context.clone(), pal().ink, 12.5)
+                            .font_weight(FontWeight::MEDIUM),
                     )
-                    .child(line(settings.namespace.clone(), MUTED, 12.)),
+                    .child(line(settings.namespace.clone(), pal().muted, 12.)),
             )
             .child(
                 Button::new("refresh")
@@ -1613,9 +1644,9 @@ impl Render for AppView {
             .gap_0p5()
             .px(px(10.))
             .py_4()
-            .bg(rgb(SIDE))
+            .bg(rgb(pal().side))
             .border_r_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(pal().rule))
             .children(
                 [
                     (Screen::Overview, "Overview", IconName::LayoutDashboard),
@@ -1668,7 +1699,7 @@ impl Render for AppView {
                 main = main.child(note(status.clone()));
             }
             if let Some(error) = &self.error {
-                main = main.child(banner(error.clone(), BAD, BAD_WASH));
+                main = main.child(banner(error.clone(), pal().bad, pal().bad_wash));
             }
         }
         let mut root = div()
@@ -1676,8 +1707,8 @@ impl Render for AppView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(INK))
+            .bg(rgb(pal().page))
+            .text_color(rgb(pal().ink))
             .text_size(px(15.))
             .children(update_banner(
                 &words::ADMIN,
@@ -1719,7 +1750,7 @@ impl Render for AppView {
                     .inset_0()
                     // Nothing under the overlay may get a mouse event while a dialog is open.
                     .occlude()
-                    .bg(rgba(0x16202b48))
+                    .bg(rgba(pal().scrim))
                     .flex()
                     .justify_center()
                     .items_start()
@@ -1745,7 +1776,12 @@ fn main() {
         1360.,
         860.,
         None,
-        runner::lang::Lang::En,
+        Start {
+            lang: runner::lang::Lang::En,
+            theme: settings
+                .as_ref()
+                .map_or(ThemeChoice::System, |saved| saved.theme),
+        },
         |_| {},
         move |window, cx| {
             cx.new(|cx| {
@@ -1869,10 +1905,22 @@ fn snapshots(output: PathBuf) {
         } else {
             (1040., 800.)
         };
-        snapshot(&output, name, width, height, |window, cx| {
-            cx.new(|cx| {
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            // The Czech variants only change words, so one dark shot of each screen is enough.
+            if theme == ThemeChoice::Dark && name.ends_with("-cs") {
+                continue;
+            }
+            let shot = if theme == ThemeChoice::Dark {
+                format!("{name}-dark")
+            } else {
+                name.to_owned()
+            };
+            let dialog = dialog.clone();
+            snapshot(&output, &shot, width, height, theme, |window, cx| {
+                cx.new(|cx| {
             let mut app = AppView::new(Settings { context: "test-cluster".into(), namespace: "open-pact".into(), ..Settings::default() }, window, cx);
             app.admin.backup_root = "/fictional/backups".into();
+            app.theme = theme;
             app.screen = screen; app.form = form; app.dialog = dialog;
             app.show_history = name == "admin-f-history";
             if name == "admin-k-update" { app.update = UpdateState::Available("0.1.1".into()); }
@@ -1971,7 +2019,8 @@ interval = \"24h\"
             }
             app
         })
-        });
+            });
+        }
     }
 }
 

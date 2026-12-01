@@ -64,9 +64,6 @@ fn popover_place(window_height: f32, button_top: f32) -> PopoverPlace {
         }
     }
 }
-const CHIP: u32 = 0xefebe3;
-const ROW_HOVER: u32 = 0xfaf8f4;
-const PANEL_BG: u32 = 0xfbfaf7;
 
 /// Which inputs an edit makes again from the new text.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -286,7 +283,7 @@ fn section(title: &'static str, why: &'static str, body: impl IntoElement) -> Di
         .gap(px(24.))
         .py(px(20.))
         .border_b_1()
-        .border_color(rgb(RULE))
+        .border_color(rgb(pal().rule))
         .child(
             div()
                 .w(px(190.))
@@ -302,7 +299,7 @@ fn section(title: &'static str, why: &'static str, body: impl IntoElement) -> Di
                         .mt(px(4.))
                         .max_w(px(190.))
                         .text_size(px(13.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(pal().muted))
                         .child(why),
                 ),
         )
@@ -317,7 +314,7 @@ fn kv_row(key: &'static str, control: impl IntoElement) -> Div {
 fn error_line(message: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.5))
-        .text_color(rgb(BAD))
+        .text_color(rgb(pal().bad))
         .child(message.into())
 }
 
@@ -348,7 +345,7 @@ fn kv_row_error(key: &'static str, control: impl IntoElement, error: Option<Stri
                 .w(px(150.))
                 .flex_none()
                 .text_size(px(13.))
-                .text_color(rgb(INK_2))
+                .text_color(rgb(pal().ink_2))
                 .when(failed, |name| name.pt(px(7.)))
                 .child(key),
         )
@@ -373,7 +370,7 @@ fn send_part(title: &'static str, switch: impl IntoElement) -> Div {
                 div()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(title),
             )
             .child(switch),
@@ -394,9 +391,12 @@ fn seg2_item(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) 
         .whitespace_nowrap()
         .cursor_pointer()
         .border_r_1()
-        .border_color(rgb(0xe3ded3))
-        .when(on, |item| item.bg(rgb(BLUE_WASH)).text_color(rgb(BLUE_INK)))
-        .when(!on, |item| item.text_color(rgb(INK_2)))
+        .border_color(rgb(pal().rule_3))
+        .when(on, |item| {
+            item.bg(rgb(pal().blue_wash))
+                .text_color(rgb(pal().blue_ink))
+        })
+        .when(!on, |item| item.text_color(rgb(pal().ink_2)))
         .child(text.into())
 }
 
@@ -407,8 +407,8 @@ fn seg2(items: Vec<Stateful<Div>>) -> Div {
         .overflow_hidden()
         .rounded(px(7.))
         .border_1()
-        .border_color(rgb(FIELD_BORDER))
-        .bg(rgb(0xffffff))
+        .border_color(rgb(pal().field_border))
+        .bg(rgb(pal().surface))
         .children(items)
 }
 
@@ -429,18 +429,20 @@ fn check_box(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .font_weight(FontWeight::BOLD)
         .when(on, |square| {
             square
-                .bg(rgb(BLUE))
-                .border_color(rgb(BLUE))
-                .text_color(rgb(0xffffff))
+                .bg(rgb(pal().blue))
+                .border_color(rgb(pal().blue))
+                .text_color(rgb(pal().on_fill))
                 .child("✓")
         })
-        .when(!on, |square| square.border_color(rgb(0xb9b1a2)))
+        .when(!on, |square| {
+            square.border_color(rgb(pal().field_border_strong))
+        })
 }
 
 fn small(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .child(text.into())
 }
 
@@ -1136,7 +1138,10 @@ impl AppView {
             let shown = if text.is_empty() {
                 small("No description yet.")
             } else {
-                div().text_size(px(14.)).text_color(rgb(INK_2)).child(text)
+                div()
+                    .text_size(px(14.))
+                    .text_color(rgb(pal().ink_2))
+                    .child(text)
             };
             return column().gap(px(8.)).child(shown).child(
                 div().flex().child(
@@ -1540,7 +1545,7 @@ impl AppView {
                     .items_center()
                     .gap_1p5()
                     .text_size(px(13.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child("in force")
                     .child(hash_chip(&admin::hash(&self.active))),
             )
@@ -1571,7 +1576,7 @@ impl AppView {
             notices = notices.child(note(status.clone()));
         }
         if let Some(error) = &self.error {
-            notices = notices.child(banner(error.clone(), BAD, BAD_WASH));
+            notices = notices.child(banner(error.clone(), pal().bad, pal().bad_wash));
         }
         let body = if self.form {
             self.form_body(parse_error.as_ref(), cx)
@@ -1677,14 +1682,18 @@ impl AppView {
             .gap(px(18.))
             .pb(px(14.))
             .border_b_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(pal().rule))
             .children(jumps.into_iter().enumerate().map(|(i, name)| {
                 div()
                     .id(("jump", i))
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .text_color(rgb(if self.fv.jump == i { INK } else { MUTED }))
+                    .text_color(rgb(if self.fv.jump == i {
+                        pal().ink
+                    } else {
+                        pal().muted
+                    }))
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.fv.jump = i;
@@ -1756,7 +1765,7 @@ impl AppView {
                     .pr(px(6.))
                     .py(px(4.))
                     .rounded_full()
-                    .bg(rgb(CHIP))
+                    .bg(rgb(pal().chip))
                     .text_size(px(13.))
                     .child(name.clone())
                     .child(
@@ -1768,8 +1777,8 @@ impl AppView {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_color(rgb(MUTED))
-                            .hover(|hover| hover.bg(rgb(0xe3ded3)))
+                            .text_color(rgb(pal().muted))
+                            .hover(|hover| hover.bg(rgb(pal().chip_hover)))
                             .child("×")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let mut items = Form::parse(&this.draft)
@@ -1799,7 +1808,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(BLUE_INK))
+                    .text_color(rgb(pal().blue_ink))
                     .child("+ Add")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.fv.adding_recipient = true;
@@ -1955,7 +1964,7 @@ impl AppView {
                                 div()
                                     .text_size(px(11.5))
                                     .font_family(mono())
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(pal().muted))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
@@ -2149,7 +2158,7 @@ impl AppView {
             .flex()
             .flex_col()
             .border_t_1()
-            .border_color(rgb(RULE))
+            .border_color(rgb(pal().rule))
             .child(
                 div()
                     .flex()
@@ -2158,7 +2167,7 @@ impl AppView {
                     .py(px(8.))
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child(div().flex_1().min_w_0().child("Check"))
                     .child(head("macOS", 92.))
                     .child(head("Windows", 92.))
@@ -2188,12 +2197,16 @@ impl AppView {
                 .py(px(9.))
                 .text_size(px(14.))
                 .border_b_1()
-                .border_color(rgb(RULE_2))
+                .border_color(rgb(pal().rule_2))
                 .cursor_pointer()
                 .when(selected, |row| {
-                    row.bg(rgb(BLUE_WASH)).rounded(px(8.)).border_color(rgba(0))
+                    row.bg(rgb(pal().blue_wash))
+                        .rounded(px(8.))
+                        .border_color(rgba(0))
                 })
-                .when(!selected, |row| row.hover(|hover| hover.bg(rgb(ROW_HOVER))))
+                .when(!selected, |row| {
+                    row.hover(|hover| hover.bg(rgb(pal().row_hover)))
+                })
                 .child(
                     div()
                         .flex()
@@ -2203,9 +2216,9 @@ impl AppView {
                         .gap(px(8.))
                         .when_some(
                             if flagged.contains(&control.id.as_str()) {
-                                Some(BAD)
+                                Some(pal().bad)
                             } else if changed.contains(&control.id) {
-                                Some(BLUE)
+                                Some(pal().blue)
                             } else {
                                 None
                             },
@@ -2246,7 +2259,7 @@ impl AppView {
                         .w(px(92.))
                         .flex_none()
                         .when(text == "reported", |cell| {
-                            cell.text_size(px(13.)).text_color(rgb(MUTED))
+                            cell.text_size(px(13.)).text_color(rgb(pal().muted))
                         })
                         .child(text),
                 );
@@ -2256,14 +2269,14 @@ impl AppView {
                     div()
                         .w(px(52.))
                         .flex_none()
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(control.grace_text()),
                 )
                 .child(
                     div()
                         .w(px(18.))
                         .flex_none()
-                        .text_color(rgb(0xa39c8e))
+                        .text_color(rgb(pal().faint))
                         .child("›"),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2319,8 +2332,8 @@ impl AppView {
             .p(px(10.))
             .rounded(px(12.))
             .border_1()
-            .border_color(rgb(RULE))
-            .bg(rgb(0xffffff))
+            .border_color(rgb(pal().rule))
+            .bg(rgb(pal().surface))
             .shadow_lg()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -2335,7 +2348,7 @@ impl AppView {
                     .pb(px(4.))
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(pal().muted))
                     .child("Not in the manifest yet"),
             );
         if options.is_empty() {
@@ -2369,21 +2382,26 @@ impl AppView {
                     .py(px(7.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .when(Some(known.id) == first, |option| option.bg(rgb(BLUE_WASH)))
-                    .hover(|hover| hover.bg(rgb(BLUE_WASH)))
+                    .when(Some(known.id) == first, |option| {
+                        option.bg(rgb(pal().blue_wash))
+                    })
+                    .hover(|hover| hover.bg(rgb(pal().blue_wash)))
                     .child(
                         div()
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(known.name),
                     )
-                    .child(div().text_size(px(12.5)).text_color(rgb(MUTED)).child(
-                        if known.scope.is_empty() {
-                            known.line.to_owned()
-                        } else {
-                            format!("{} · {}", known.line, known.scope)
-                        },
-                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(pal().muted))
+                            .child(if known.scope.is_empty() {
+                                known.line.to_owned()
+                            } else {
+                                format!("{} · {}", known.line, known.scope)
+                            }),
+                    )
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.add_check(id, window, cx)),
                     ),
@@ -2409,8 +2427,8 @@ impl AppView {
                 .min_h_full()
                 .p(px(22.))
                 .border_l_1()
-                .border_color(rgb(RULE))
-                .bg(rgb(PANEL_BG))
+                .border_color(rgb(pal().rule))
+                .bg(rgb(pal().panel))
         };
         let (Some(panel), Some(control)) = (
             &self.fv.panel,
@@ -2426,7 +2444,7 @@ impl AppView {
                     div()
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(name),
                 )
                 .child(body)
@@ -2451,7 +2469,7 @@ impl AppView {
                         div()
                             .text_size(px(12.))
                             .font_family(mono())
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(pal().muted))
                             .child(control.check.clone()),
                     ),
             )
@@ -2461,7 +2479,7 @@ impl AppView {
                     .px(px(8.))
                     .cursor_pointer()
                     .text_size(px(20.))
-                    .text_color(rgb(BLUE_INK))
+                    .text_color(rgb(pal().blue_ink))
                     .child("×")
                     .on_click(
                         cx.listener(|this, _, window, cx| this.select_check(None, window, cx)),
@@ -2477,10 +2495,10 @@ impl AppView {
                         .px(px(8.))
                         .py(px(3.))
                         .rounded(px(5.))
-                        .bg(rgb(CHIP))
+                        .bg(rgb(pal().chip))
                         .font_family(mono())
                         .text_size(px(12.))
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(value)
                 }));
         let heading = match (&control.output, control.builtin()) {
@@ -2517,7 +2535,7 @@ impl AppView {
                                     .w(px(14.))
                                     .flex_none()
                                     .text_size(px(14.))
-                                    .text_color(rgb(INK_2))
+                                    .text_color(rgb(pal().ink_2))
                                     .child(control.limit_symbol(os)),
                             )
                             .child(
@@ -2527,14 +2545,17 @@ impl AppView {
                             )
                             .child(small(control.limit_unit()))
                             .when_some(was, |row, was| {
-                                row.child(div().text_size(px(13.)).text_color(rgb(BLUE_INK)).child(
-                                    match was {
-                                        Requirement::Max(n) | Requirement::Min(n) => {
-                                            format!("was {n}")
-                                        }
-                                        _ => "was not required".to_owned(),
-                                    },
-                                ))
+                                row.child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(rgb(pal().blue_ink))
+                                        .child(match was {
+                                            Requirement::Max(n) | Requirement::Min(n) => {
+                                                format!("was {n}")
+                                            }
+                                            _ => "was not required".to_owned(),
+                                        }),
+                                )
                             })
                             .child(ghost(("unset", i), "Not required").on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -2571,7 +2592,7 @@ impl AppView {
                                 _ => "Not required".to_owned(),
                             }))
                             .when_some(was, |row, was| {
-                                row.child(div().text_size(px(13.)).text_color(rgb(BLUE_INK)).child(
+                                row.child(div().text_size(px(13.)).text_color(rgb(pal().blue_ink)).child(
                                     match was {
                                         Requirement::Max(n) | Requirement::Min(n) => {
                                             format!("was {n}")
@@ -2642,7 +2663,7 @@ impl AppView {
                             .w(px(72.))
                             .flex_none()
                             .text_size(px(13.))
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child(manifest::os_name(os)),
                     )
                     .child(
@@ -2673,10 +2694,10 @@ impl AppView {
                         .py(px(7.))
                         .rounded(px(7.))
                         .border_1()
-                        .border_color(rgb(RULE))
-                        .bg(rgb(CHIP))
+                        .border_color(rgb(pal().rule))
+                        .bg(rgb(pal().chip))
                         .font_family(mono())
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(control.id.clone()),
                 )
                 .child(small("A built-in check keeps its ID.")),
@@ -2719,7 +2740,7 @@ impl AppView {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(BAD))
+                    .text_color(rgb(pal().bad))
                     .child("Remove this check")
                     .on_click(cx.listener(|this, _, window, cx| this.remove_check(window, cx))),
             )
@@ -2754,8 +2775,8 @@ impl AppView {
             .px(px(28.))
             .py(px(12.))
             .border_t_1()
-            .border_color(rgb(RULE))
-            .bg(rgb(SIDE))
+            .border_color(rgb(pal().rule))
+            .bg(rgb(pal().side))
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -2770,7 +2791,11 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .text_size(px(13.))
-                    .text_color(rgb(if blocked.is_some() { BAD } else { MUTED }))
+                    .text_color(rgb(if blocked.is_some() {
+                        pal().bad
+                    } else {
+                        pal().muted
+                    }))
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
@@ -2813,7 +2838,7 @@ fn field_heading(heading: String, body: Div) -> Div {
             div()
                 .text_size(px(12.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK_2))
+                .text_color(rgb(pal().ink_2))
                 .child(heading),
         )
         .child(body)
@@ -2877,7 +2902,7 @@ fn group_heading(group: manifest::Group, inset: f32) -> Div {
         .pb(px(6.))
         .text_size(px(11.5))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(pal().muted))
         .child(group.label())
 }
 

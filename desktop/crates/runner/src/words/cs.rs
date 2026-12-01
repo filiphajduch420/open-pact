@@ -4,7 +4,7 @@ use super::{CONNECT_WAIT_MINUTES, Clause, Policy, Probe};
 use super::{
     CheckWords, ChromeWords, EngineWords, FailingWords, IssueWords, LinkWords, MenuWords,
     NoteWords, OpenStep, RemoveWords, ScheduleWords, ScreenWords, SetupWords, StatusWords,
-    TimeWords, UpdateWords, Words,
+    ThemeWords, TimeWords, UpdateWords, Words,
 };
 use crate::lang::Lang;
 use time::macros::format_description;
@@ -17,6 +17,13 @@ pub const WORDS: Words = Words {
         window: "Okno",
         minimize: "Minimalizovat",
         close_window: "Zavřít okno",
+    },
+    theme: ThemeWords {
+        label: "Vzhled",
+        light: "Světlý",
+        dark: "Tmavý",
+        system: "Podle systému",
+        save_failed: |error: &str| format!("Aplikace nemohla uložit volbu vzhledu: {error}"),
     },
     chrome: ChromeWords {
         terminal: "PODROBNOSTI PRO IT",

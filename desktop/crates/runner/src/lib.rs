@@ -19,6 +19,7 @@ pub mod samples;
 #[cfg(feature = "client")]
 pub mod status_text;
 pub mod text;
+pub mod theme;
 pub mod update;
 pub mod words;
 pub mod zone;

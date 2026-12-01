@@ -4,7 +4,7 @@ use super::{CONNECT_WAIT_MINUTES, Clause, Policy, Probe};
 use super::{
     CheckWords, ChromeWords, EngineWords, FailingWords, IssueWords, LinkWords, MenuWords,
     NoteWords, OpenStep, RemoveWords, ScheduleWords, ScreenWords, SetupWords, StatusWords,
-    TimeWords, UpdateWords, Words,
+    ThemeWords, TimeWords, UpdateWords, Words,
 };
 use crate::lang::Lang;
 use time::macros::format_description;
@@ -17,6 +17,15 @@ pub const WORDS: Words = Words {
         window: "Window",
         minimize: "Minimize",
         close_window: "Close Window",
+    },
+    theme: ThemeWords {
+        label: "Appearance",
+        light: "Light",
+        dark: "Dark",
+        system: "System",
+        save_failed: |error: &str| {
+            format!("The app could not save your appearance choice: {error}")
+        },
     },
     chrome: ChromeWords {
         terminal: "DETAILS FOR IT",
