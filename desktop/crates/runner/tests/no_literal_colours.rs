@@ -14,8 +14,28 @@ fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// `0xRRGGBB`: a hex literal of six digits. `rgba(0x` covers the colours with an alpha byte.
+/// A colour function that takes a number written in the code: `rgb(0x16202b)`, `rgba(0)`,
+/// `hsla(0., 0., 0., 1.)`. A call that takes a token, as `rgb(pal().ink)`, is the way to write one.
+fn colour_call_with_literal(text: &str) -> bool {
+    ["rgb(", "rgba(", "hsla(", "hsl("].iter().any(|call| {
+        text.match_indices(call).any(|(at, _)| {
+            let word_before = text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let first = text[at + call.len()..].trim_start().chars().next();
+            // `hsl(` and `hsla(` take no token: any call to them is a literal colour.
+            !word_before && (call.starts_with("hsl") || first.is_some_and(|c| c.is_ascii_digit()))
+        })
+    })
+}
+
+/// `0xRRGGBB`: a hex literal of six digits, or `0xRRGGBBAA`: eight digits on a line that names a
+/// colour. Eight digits alone are as likely an OS error code, such as `0x80070057`.
 fn hex_colour_at(text: &str) -> bool {
+    let names_colour = ["rgba", "colo", "scrim", "alpha"]
+        .iter()
+        .any(|word| text.to_ascii_lowercase().contains(word));
     let mut rest = text;
     while let Some(at) = rest.find("0x") {
         let digits = rest[at + 2..]
@@ -26,7 +46,7 @@ fn hex_colour_at(text: &str) -> bool {
             .chars()
             .next_back()
             .is_some_and(|c| c.is_alphanumeric() || c == '_');
-        if !before_is_word && digits == 6 {
+        if !before_is_word && (digits == 6 || (digits == 8 && names_colour)) {
             return true;
         }
         rest = &rest[at + 2..];
@@ -50,12 +70,7 @@ fn no_colour_is_written_outside_the_theme_module() {
         let text = std::fs::read_to_string(&path).unwrap();
         for (number, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("");
-            if code.contains("rgb(0x")
-                || code.contains("rgba(0x")
-                || code.contains("hsla(")
-                || code.contains("hsl(")
-                || hex_colour_at(code)
-            {
+            if colour_call_with_literal(code) || hex_colour_at(code) {
                 found.push(format!(
                     "{}:{}: {}",
                     path.display(),
@@ -78,6 +93,18 @@ fn the_scan_knows_a_colour_from_other_hex_numbers() {
     assert!(hex_colour_at("let a = 0x16202b;"));
     assert!(!hex_colour_at("let code = 0x0800_0000;"));
     assert!(!hex_colour_at("let flags = 0x0;"));
+    assert!(hex_colour_at("scrim: 0x16202b48,"));
+    assert!(!hex_colour_at(r#"assert!(error.contains("0x80070057"))"#));
     assert!(!hex_colour_at("let big = 0xdeadbeefcafe;"));
     assert!(!hex_colour_at("x0xffffff"));
+}
+
+#[test]
+fn the_scan_knows_a_colour_call_with_a_number_from_one_with_a_token() {
+    assert!(colour_call_with_literal("div().border_color(rgba(0))"));
+    assert!(colour_call_with_literal("let c = rgb(0x16202b);"));
+    assert!(colour_call_with_literal("hsla(0., 0., 0., 1.)"));
+    assert!(!colour_call_with_literal("div().bg(rgb(pal().ink))"));
+    assert!(!colour_call_with_literal("Hsla::from(rgba(p.scrim))"));
+    assert!(!colour_call_with_literal("fn xrgb(1)"));
 }

@@ -76,7 +76,7 @@ pub struct Palette {
     pub rule_3: u32,
     /// The border of an input.
     pub field_border: u32,
-    /// The border of an unchecked box.
+    /// The border of an unchecked box, and the off track of a switch in the dark theme.
     pub field_border_strong: u32,
     /// The accent fill and the focus ring.
     pub blue: u32,
@@ -138,6 +138,8 @@ pub struct Palette {
     pub term_amber: u32,
     /// The overlay behind a dialog, as RGBA.
     pub scrim: u32,
+    /// A border that draws nothing: it keeps the width of a bordered neighbour. RGBA.
+    pub transparent: u32,
     /// The key colour of the code editor.
     pub syn_key: u32,
     /// The number colour of the code editor.
@@ -199,6 +201,7 @@ pub const LIGHT: Palette = Palette {
     term_prompt: 0x8fb4f0,
     term_amber: 0xe3b776,
     scrim: 0x16202b48,
+    transparent: 0x0000_0000,
     syn_key: 0x7a3e9d,
     syn_number: 0xb4560e,
     syn_comment: 0x8a8478,
@@ -225,8 +228,8 @@ pub const DARK: Palette = Palette {
     rule: 0x2f343d,
     rule_2: 0x262a32,
     rule_3: 0x363c47,
-    field_border: 0x566070,
-    field_border_strong: 0x6b7686,
+    field_border: 0x667284,
+    field_border_strong: 0x707b8c,
     blue: 0x3868d2,
     blue_hover: 0x2f5bbf,
     blue_ink: 0x8fb4f0,
@@ -257,6 +260,7 @@ pub const DARK: Palette = Palette {
     term_prompt: 0x8fb4f0,
     term_amber: 0xe3b776,
     scrim: 0x000000a0,
+    transparent: 0x0000_0000,
     syn_key: 0xc79bea,
     syn_number: 0xe8a06a,
     syn_comment: 0x8a93a1,
@@ -422,6 +426,32 @@ mod tests {
             let ratio = contrast(text, ground);
             assert!(ratio >= 4.5, "{name}: {ratio:.2}");
         }
+    }
+
+    /// WCAG 1.4.11: the boundary that tells a control from its surroundings, and the state of a
+    /// switch, need 3:1. A card is no control: its text names it, so its border is no boundary
+    /// that the rule counts.
+    #[test]
+    fn the_dark_control_boundaries_reach_three_to_one() {
+        let p = &DARK;
+        for (ground_name, ground) in [
+            ("page", p.page),
+            ("surface", p.surface),
+            ("card page", p.card_page),
+            ("panel", p.panel),
+        ] {
+            for (name, boundary) in [
+                ("input border", p.field_border),
+                ("unchecked box border", p.field_border_strong),
+                ("switch off track", p.field_border_strong),
+                ("checked box border", p.blue),
+            ] {
+                let ratio = contrast(boundary, ground);
+                assert!(ratio >= 3., "{name} on {ground_name}: {ratio:.2}");
+            }
+        }
+        let thumb = contrast(p.on_fill, p.field_border_strong);
+        assert!(thumb >= 3., "switch thumb on its off track: {thumb:.2}");
     }
 
     #[test]

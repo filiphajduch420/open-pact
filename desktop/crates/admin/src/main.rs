@@ -295,18 +295,19 @@ impl AppView {
     }
 
     /// Shows and saves the theme. The file keeps its other settings. A save that fails keeps the
-    /// theme for this run, and the error line says why.
+    /// theme for this run, and the error line says why. A save that works leaves the error line
+    /// as it is: a connection error stays until the next operation replaces it.
     fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
         self.theme = choice;
         set_theme(choice, cx);
-        let saved = Settings::load().and_then(|mut settings| {
-            settings.theme = choice;
-            settings.save()
-        });
-        self.error = saved
-            .err()
-            .map(|error| (words::ADMIN.theme.save_failed)(&error));
+        self.theme_saved(Settings::save_theme(choice));
         cx.notify();
+    }
+
+    fn theme_saved(&mut self, saved: Result<(), String>) {
+        if let Err(error) = saved {
+            self.error = Some((words::ADMIN.theme.save_failed)(&error));
+        }
     }
 
     /// The kubectl program from the field, as saved settings would use it.
@@ -2231,6 +2232,28 @@ mod tests {
             dialog_draws(cx, device, "detail-row Failing controls"),
             "the row is drawn when a control fails"
         );
+    }
+
+    /// A theme save that works never clears the connection error. A save that fails shows its own.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn a_theme_save_keeps_the_connection_error_and_a_failed_save_replaces_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(runner::desktop::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = AppView::new(Settings::default(), window, cx);
+            app.error = Some("kubectl: forbidden".into());
+            app
+        });
+        view.update(cx, |view, _| view.theme_saved(Ok(())));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.error.clone()),
+            Some("kubectl: forbidden".into())
+        );
+        view.update(cx, |view, _| view.theme_saved(Err("disk full".into())));
+        let shown = view.read_with(cx, |view, _| view.error.clone()).unwrap();
+        assert!(shown.contains("disk full"), "{shown}");
     }
 
     #[test]

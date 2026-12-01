@@ -577,7 +577,8 @@ pub fn tab_item(id: impl Into<ElementId>, text: String, selected: bool) -> State
             tab.text_color(rgb(pal().ink)).border_color(rgb(pal().ink))
         })
         .when(!selected, |tab| {
-            tab.text_color(rgb(pal().muted)).border_color(rgba(0))
+            tab.text_color(rgb(pal().muted))
+                .border_color(rgba(pal().transparent))
         })
         .child(text)
 }
@@ -990,6 +991,35 @@ pub fn set_theme(choice: ThemeChoice, cx: &mut App) {
     restyle(choice, appearance_is_dark(cx.window_appearance()), cx);
 }
 
+/// Sets the title bar of `window` dark or light. GPUI sets the frame appearance on macOS only, so
+/// on Windows the title bar follows the choice through `DWMWA_USE_IMMERSIVE_DARK_MODE`. A window
+/// without a Win32 handle keeps its title bar.
+#[cfg(windows)]
+fn style_frame(window: &Window, dark: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+    // GPUI's own `Window::window_handle` returns another type, so the trait is named.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let value = i32::from(dark);
+    // SAFETY: `handle` is the live window handle of `window`, and `value` outlives the call.
+    unsafe {
+        DwmSetWindowAttribute(
+            handle.hwnd.get() as _,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            std::ptr::from_ref(&value).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn style_frame(_window: &Window, _dark: bool) {}
+
 /// Resolves `choice` to a palette and applies it to the component library, then redraws.
 fn restyle(choice: ThemeChoice, os_dark: bool, cx: &mut App) {
     let palette = resolve(choice, os_dark);
@@ -1004,6 +1034,10 @@ fn restyle(choice: ThemeChoice, os_dark: bool, cx: &mut App) {
         cx,
     );
     Theme::update(cx, |theme| style_components(theme, palette));
+    // A window that this call runs inside of styles its own frame in `watch_appearance`.
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, _| style_frame(window, palette.is_dark()));
+    }
 }
 
 /// The colours that the component library takes from the palette. The light theme keeps the
@@ -1025,6 +1059,7 @@ fn style_components(theme: &mut Theme, p: &Palette) {
         theme.muted = color(p.chip);
         theme.muted_foreground = color(p.muted);
         theme.input = color(p.field_border);
+        theme.switch = color(p.field_border_strong);
         theme.popover = color(p.surface);
         theme.popover_foreground = color(p.ink);
         theme.accent = color(p.hover);
@@ -1059,6 +1094,7 @@ pub fn watch_appearance(window: &mut Window, cx: &mut App) {
             cx,
         );
     }
+    style_frame(window, theme::pal().is_dark());
     window
         .observe_window_appearance(|window, cx| {
             if cx.try_global::<ThemeSetting>().map(|setting| setting.0) == Some(ThemeChoice::System)
@@ -1070,6 +1106,7 @@ pub fn watch_appearance(window: &mut Window, cx: &mut App) {
                         appearance_is_dark(window.appearance()),
                         cx,
                     );
+                    style_frame(window, theme::pal().is_dark());
                 }
             }
         })

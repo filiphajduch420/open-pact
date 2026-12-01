@@ -885,9 +885,19 @@ pub fn issue_view_on_device(
         }
     };
     let control = subject.map(|s| s.id.to_owned());
-    let grace = subject
-        .and_then(|s| device.manifest?.body().control(s.id))
-        .and_then(|control| control.grace.min_duration());
+    // A value the gateway judged `unknown` runs on `unknown_grace`, as the gateway counts it.
+    let unknown = finding
+        .as_ref()
+        .is_some_and(|finding| finding.value == "unknown");
+    let grace = subject.and_then(|s| {
+        let body = device.manifest?.body();
+        let span = if unknown {
+            &body.unknown_grace
+        } else {
+            &body.control(s.id)?.grace
+        };
+        span.min_duration()
+    });
     let Some((subject, local)) = subject.and_then(|s| Some((s, device.value(s.id)?))) else {
         // No local value, but a fresh measurement: say what the settings are now.
         let lock_now = subject.and_then(|s| device.lock_line(w, s.id, None));
@@ -2923,6 +2933,37 @@ mod tests {
         assert!(rows.fixed);
         assert!(rows.now.starts_with("Now on this computer: 12 characters"));
         assert_eq!(view.action, Some(IssueAction::CheckNow));
+    }
+
+    #[test]
+    fn an_unknown_value_counts_its_time_bar_on_unknown_grace() {
+        let manifest = samples::manifest();
+        let device = Device {
+            last_claim: None,
+            last_check: None,
+            manifest: Some(&manifest),
+            ..Device::default()
+        };
+        let unknown = view_on(
+            &EN,
+            &refused("password_min_length = unknown, >= 10 required"),
+            &device,
+        );
+        assert_eq!(
+            unknown.grace,
+            Some(Duration::days(7)),
+            "unknown_grace is 7d"
+        );
+        let wrong = view_on(
+            &EN,
+            &refused("password_min_length = 4, >= 10 required"),
+            &device,
+        );
+        assert_eq!(
+            wrong.grace,
+            Some(Duration::days(1)),
+            "the control grace is 1d"
+        );
     }
 
     #[test]

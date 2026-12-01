@@ -25,6 +25,27 @@ fn item_icon(control: Option<&str>, action: Option<IssueAction>) -> IconName {
     }
 }
 
+/// The ring: one segment per judged rule, the items to fix last. An accepted check with no rule
+/// and nothing to fix is one ok segment, as its check mark says.
+fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool) -> Vec<u32> {
+    let fix_color = if bad { pal().bad } else { pal().warn };
+    if idle {
+        vec![pal().ring_track; total.max(1)]
+    } else if total == 0 {
+        vec![if to_fix == 0 { pal().good } else { fix_color }]
+    } else {
+        (0..total)
+            .map(|index| {
+                if index < total - to_fix {
+                    pal().good
+                } else {
+                    fix_color
+                }
+            })
+            .collect()
+    }
+}
+
 /// A label over a value, the two halves of a column of an item card.
 fn column_of(label: &str, value: String, color: u32, under: Option<String>) -> Div {
     div()
@@ -143,26 +164,9 @@ impl AppView {
                 .count()
         });
         let total = rules.max(status.issues.len());
-        let fix_color = if refused || head.tone == Tone::Bad {
-            pal().bad
-        } else {
-            pal().warn
-        };
-        let colors: Vec<u32> = if head.tone == Tone::Idle {
-            vec![pal().ring_track; total.max(1)]
-        } else if total == 0 {
-            vec![fix_color]
-        } else {
-            (0..total)
-                .map(|index| {
-                    if index < total - to_fix {
-                        pal().good
-                    } else {
-                        fix_color
-                    }
-                })
-                .collect()
-        };
+        let bad = refused || head.tone == Tone::Bad;
+        let fix_color = if bad { pal().bad } else { pal().warn };
+        let colors = ring_colors(head.tone == Tone::Idle, total, to_fix, bad);
         let centre = if head.tone == Tone::Idle {
             div().into_any_element()
         } else if to_fix == 0 {
@@ -445,6 +449,16 @@ impl AppView {
             .map(|line| check_line_text(w, line));
         view = view.child(
             div()
+                .id("footer")
+                .track_focus(&self.footer_focus)
+                .relative()
+                // Records where the footer is, for the scroll to a button that gets the focus.
+                .child({
+                    let bounds = self.footer_bounds.clone();
+                    canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
+                        .absolute()
+                        .size_full()
+                })
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -464,6 +478,7 @@ impl AppView {
                             actions()
                                 .child(
                                     Button::new("checks")
+                                        .debug_selector(|| "checks".to_owned())
                                         .label(if self.all_controls {
                                             w.status.hide_every_check
                                         } else {
@@ -719,5 +734,27 @@ impl AppView {
         .when_some(item.note.clone().filter(|_| !hide_note), |card, text| {
             card.child(note(text))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports: a glob would bring in the `#[gpui::test]` macro in place of `#[test]`.
+    use super::{pal, ring_colors};
+
+    #[test]
+    fn an_accepted_check_with_no_rule_and_nothing_to_fix_is_one_ok_segment() {
+        assert_eq!(ring_colors(false, 0, 0, false), vec![pal().good]);
+    }
+
+    #[test]
+    fn the_ring_keeps_one_segment_per_rule_with_the_items_to_fix_last() {
+        assert_eq!(
+            ring_colors(false, 3, 1, false),
+            vec![pal().good, pal().good, pal().warn]
+        );
+        assert_eq!(ring_colors(false, 2, 2, true), vec![pal().bad, pal().bad]);
+        assert_eq!(ring_colors(false, 0, 1, false), vec![pal().warn]);
+        assert_eq!(ring_colors(true, 0, 0, false), vec![pal().ring_track]);
     }
 }

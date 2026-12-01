@@ -1,6 +1,7 @@
 //! The language of the desktop apps. The client app shows Czech or English. The first start follows
 //! the system language, and a choice made in the app is saved and wins over the system from then on.
 
+use crate::file_lock;
 use crate::theme::{self, ThemeChoice};
 use crate::words::{self, Words};
 use serde::{Deserialize, Serialize};
@@ -190,7 +191,12 @@ pub fn save_choice(path: Option<&Path>, lang: Lang) -> Option<Failure> {
     let Some(path) = path else {
         return Some(Failure::FolderUnknown);
     };
-    // The file also holds the theme, so the save keeps the theme that is stored.
+    // The file also holds the theme, so the save keeps the theme that is stored. The read and
+    // the write run under one lock, so a save of the theme by another copy is never undone.
+    let _lock = match file_lock::lock(path) {
+        Ok(lock) => lock,
+        Err(error) => return Some(Failure::Write(error)),
+    };
     let kept = load(path).unwrap_or_default();
     save(
         path,
@@ -208,6 +214,10 @@ pub fn save_choice(path: Option<&Path>, lang: Lang) -> Option<Failure> {
 pub fn save_theme(path: Option<&Path>, choice: ThemeChoice) -> Option<Failure> {
     let Some(path) = path else {
         return Some(Failure::FolderUnknown);
+    };
+    let _lock = match file_lock::lock(path) {
+        Ok(lock) => lock,
+        Err(error) => return Some(Failure::Write(error)),
     };
     let kept = load(path).unwrap_or_default();
     save(
@@ -505,5 +515,32 @@ mod tests {
         assert_eq!(save_choice(Some(&good), Lang::En), None);
         assert_eq!(load(&good).unwrap().language, Some(Lang::En));
         assert_eq!(save_choice(None, Lang::En), Some(Failure::FolderUnknown));
+    }
+
+    #[test]
+    fn a_language_save_and_a_theme_save_from_two_copies_lose_neither() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("open-pact-app").join("settings.json");
+        let language = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                for _ in 0..25 {
+                    assert_eq!(save_choice(Some(&path), Lang::Cs), None);
+                }
+            }
+        });
+        let theme = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                for _ in 0..25 {
+                    assert_eq!(save_theme(Some(&path), ThemeChoice::Dark), None);
+                }
+            }
+        });
+        language.join().unwrap();
+        theme.join().unwrap();
+        let stored = load(&path).unwrap();
+        assert_eq!(stored.language, Some(Lang::Cs));
+        assert_eq!(stored.theme, ThemeChoice::Dark);
     }
 }

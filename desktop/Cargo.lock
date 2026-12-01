@@ -6015,6 +6015,7 @@ dependencies = [
  "open-pact-client",
  "open-pact-core",
  "percent-encoding",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6025,6 +6026,7 @@ dependencies = [
  "tokio",
  "toml_edit 0.23.10+spec-1.0.0",
  "url",
+ "windows-sys 0.61.2",
  "winreg",
 ]
 

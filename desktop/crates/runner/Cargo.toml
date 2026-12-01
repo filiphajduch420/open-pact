@@ -9,7 +9,7 @@ publish = false
 [features]
 # The typed client library, for the client app. The admin app does not link it.
 client = ["dep:open-pact-client", "dep:tokio"]
-desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-platform", "dep:gpui-kit-assets", "dep:gpui-apple"]
+desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-platform", "dep:gpui-kit-assets", "dep:gpui-apple", "dep:raw-window-handle", "dep:windows-sys"]
 snapshot = ["desktop", "gpui/test-support", "gpui-platform/test-support"]
 
 [dependencies]
@@ -40,6 +40,9 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# The title bar of a window follows the theme: the HWND comes from gpui's raw-window-handle.
+raw-window-handle = { version = "0.6", optional = true }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 
 [dev-dependencies]
 tempfile = "3"

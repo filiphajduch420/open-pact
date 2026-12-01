@@ -95,7 +95,10 @@ impl Settings {
     }
 
     pub fn load() -> Result<Self, String> {
-        let path = Self::path()?;
+        Self::load_at(&Self::path()?)
+    }
+
+    fn load_at(path: &Path) -> Result<Self, String> {
         if !path.exists() {
             return Ok(Self::default());
         }
@@ -103,10 +106,41 @@ impl Settings {
             .map_err(|e| e.to_string())
     }
 
+    /// Saves the cluster settings. The theme is not part of this save: the file keeps the theme
+    /// that is stored now, which can be newer than the theme this copy of the settings holds.
     pub fn save(&self) -> Result<(), String> {
-        let path = Self::path()?;
+        self.save_at(&Self::path()?)
+    }
+
+    fn save_at(&self, path: &Path) -> Result<(), String> {
+        let _lock = Self::lock(path)?;
+        let theme = Self::load_at(path).map_or(self.theme, |stored| stored.theme);
+        Self {
+            theme,
+            ..self.clone()
+        }
+        .write(path)
+    }
+
+    /// Saves `choice` as the theme and keeps every other stored setting.
+    pub fn save_theme(choice: crate::theme::ThemeChoice) -> Result<(), String> {
+        Self::save_theme_at(&Self::path()?, choice)
+    }
+
+    fn save_theme_at(path: &Path, choice: crate::theme::ThemeChoice) -> Result<(), String> {
+        let _lock = Self::lock(path)?;
+        let mut stored = Self::load_at(path)?;
+        stored.theme = choice;
+        stored.write(path)
+    }
+
+    fn lock(path: &Path) -> Result<crate::file_lock::Guard, String> {
         std::fs::create_dir_all(path.parent().ok_or("Invalid settings path")?)
             .map_err(|e| e.to_string())?;
+        crate::file_lock::lock(path)
+    }
+
+    fn write(&self, path: &Path) -> Result<(), String> {
         let temporary = path.with_extension("tmp");
         std::fs::write(
             &temporary,
@@ -114,7 +148,7 @@ impl Settings {
         )
         .map_err(|e| e.to_string())?;
         if cfg!(windows) && path.exists() {
-            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+            std::fs::remove_file(path).map_err(|e| e.to_string())?;
         }
         std::fs::rename(temporary, path).map_err(|e| e.to_string())
     }
@@ -849,4 +883,75 @@ pub fn ready(deployment: &Value) -> bool {
                 .iter()
                 .any(|value| value["type"] == "Available" && value["status"] == "True")
         })
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use crate::theme::ThemeChoice;
+
+    fn captured(theme: ThemeChoice) -> Settings {
+        Settings {
+            context: "prod".into(),
+            namespace: "open-pact".into(),
+            kubectl: String::new(),
+            theme,
+        }
+    }
+
+    #[test]
+    fn a_setup_save_keeps_the_theme_chosen_while_it_waited() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("open-pact-admin/settings.json");
+        // Setup captured Light, then the admin chose Dark during the kubectl wait.
+        let setup = captured(ThemeChoice::Light);
+        Settings::save_theme_at(&path, ThemeChoice::Dark).unwrap();
+        setup.save_at(&path).unwrap();
+        let stored = Settings::load_at(&path).unwrap();
+        assert_eq!(stored.theme, ThemeChoice::Dark, "the newer choice wins");
+        assert_eq!(stored.context, "prod", "the setup values are saved");
+    }
+
+    #[test]
+    fn a_theme_save_keeps_the_cluster_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        captured(ThemeChoice::System).save_at(&path).unwrap();
+        Settings::save_theme_at(&path, ThemeChoice::Light).unwrap();
+        let stored = Settings::load_at(&path).unwrap();
+        assert_eq!(
+            (stored.context.as_str(), stored.theme),
+            ("prod", ThemeChoice::Light)
+        );
+    }
+
+    #[test]
+    fn two_copies_saving_different_keys_lose_neither() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        captured(ThemeChoice::System).save_at(&path).unwrap();
+        let setup = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                for _ in 0..25 {
+                    let mut next = captured(ThemeChoice::Light);
+                    next.namespace = "other".into();
+                    next.save_at(&path).unwrap();
+                }
+            }
+        });
+        let theme = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                for _ in 0..25 {
+                    Settings::save_theme_at(&path, ThemeChoice::Dark).unwrap();
+                }
+            }
+        });
+        setup.join().unwrap();
+        theme.join().unwrap();
+        let stored = Settings::load_at(&path).unwrap();
+        assert_eq!(stored.theme, ThemeChoice::Dark);
+        assert_eq!(stored.namespace, "other");
+    }
 }

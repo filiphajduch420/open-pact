@@ -462,7 +462,7 @@ impl AppView {
             .when(selected, |row| {
                 row.bg(rgb(pal().blue_wash))
                     .rounded(px(8.))
-                    .border_color(rgba(0))
+                    .border_color(rgba(pal().transparent))
             })
             .when(!selected, |row| {
                 row.hover(|hover| hover.bg(rgb(pal().row_hover)))

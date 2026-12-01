@@ -28,7 +28,9 @@ use runner::{
     words::{OpenStep, Words, library_text, policy_text},
 };
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -797,6 +799,28 @@ struct AppView {
     narrow: bool,
     /// How the screen lock time adds up on this Mac, measured when the status screen was built.
     lock: LockSlot,
+    footer_focus: FocusHandle,
+    /// Where the last draw put the footer, in window coordinates.
+    footer_bounds: Rc<Cell<Bounds<Pixels>>>,
+    _footer_focus_in: Subscription,
+}
+
+/// The scroll offset that brings `target` (window coordinates) into the view of `scroll` with the
+/// least movement, and `None` when it is in view. A target taller than the view shows its top.
+fn offset_to_show(scroll: &ScrollHandle, target: Bounds<Pixels>) -> Option<Point<Pixels>> {
+    let view = scroll.bounds();
+    let margin = px(16.);
+    let mut offset = scroll.offset();
+    if target.size.height + margin > view.size.height || target.top() < view.top() {
+        offset.y += view.top() - target.top();
+    } else if target.bottom() + margin > view.bottom() {
+        offset.y -= target.bottom() + margin - view.bottom();
+    } else {
+        return None;
+    }
+    // The page never scrolls past its end, so the footer at the end needs no more than the end.
+    offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.));
+    Some(offset)
 }
 
 impl AppView {
@@ -810,7 +834,21 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let page_scroll = ScrollHandle::new();
+        let footer_focus = cx.focus_handle();
+        let footer_bounds = Rc::new(Cell::new(Bounds::default()));
+        let _footer_focus_in = cx.on_focus_in(&footer_focus, window, {
+            let (scroll, bounds) = (page_scroll.clone(), footer_bounds.clone());
+            move |_, window, _| {
+                if let Some(offset) = offset_to_show(&scroll, bounds.get()) {
+                    scroll.set_offset(offset);
+                    window.refresh();
+                }
+            }
+        });
         Self {
+            footer_focus,
+            footer_bounds,
+            _footer_focus_in,
             engine,
             runner,
             bundled,
@@ -3728,6 +3766,68 @@ mod tests {
             view.read_with(cx, |view, _| view.error_text()),
             Some(CS.link.already_joined.to_owned())
         );
+    }
+
+    /// Tab moves the focus to a button of the footer that lies below the cards. A window of the
+    /// smallest size must scroll that button into view. GPUI records the `debug_selector` bounds
+    /// only when `debug_assertions` are on.
+    #[cfg(all(feature = "snapshot", debug_assertions))]
+    #[gpui::test]
+    fn tabbing_to_the_footer_buttons_in_the_smallest_window_scrolls_them_into_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{MIN_HEIGHT, MIN_WIDTH};
+        cx.update(runner::desktop::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = AppView::new(
+                Screen::Status(std::sync::Arc::new(samples::report_good())),
+                Engine::start(&runner::words::EN).expect("the background runtime"),
+                Runner::default(),
+                "open-pact-client".into(),
+                "open-pact-client".into(),
+                window,
+                cx,
+            );
+            app.lang = Lang::En;
+            app
+        });
+        cx.simulate_resize(gpui::size(gpui::px(MIN_WIDTH), gpui::px(MIN_HEIGHT)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        let shown = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+            cx.debug_bounds(id)
+                .is_some_and(|b| b.top() >= gpui::px(0.) && b.bottom() <= gpui::px(MIN_HEIGHT))
+        };
+        draw(cx);
+        assert!(
+            !shown(cx, "check"),
+            "the test needs the button below the fold at first"
+        );
+        // The focus listeners of GPUI run for an active window only.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        draw(cx);
+        let footer = view.read_with(cx, |view, _| view.footer_focus.clone());
+        let mut reached = false;
+        for _ in 0..80 {
+            cx.update(|window, cx| window.focus_next(cx));
+            draw(cx);
+            if cx.update(|window, cx| footer.contains_focused(window, cx)) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches a button of the footer");
+        assert!(shown(cx, "checks"), "Show all results is in view");
+        // The next Tab reaches Check now, and it stays in view.
+        cx.update(|window, cx| window.focus_next(cx));
+        draw(cx);
+        assert!(shown(cx, "check"), "Check now is in view");
     }
 
     /// A click on an action button during a step is not lost: the button is not disabled, its
