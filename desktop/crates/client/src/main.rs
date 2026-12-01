@@ -799,10 +799,17 @@ struct AppView {
     narrow: bool,
     /// How the screen lock time adds up on this Mac, measured when the status screen was built.
     lock: LockSlot,
-    footer_focus: FocusHandle,
-    /// Where the last draw put the footer, in window coordinates.
-    footer_bounds: Rc<Cell<Bounds<Pixels>>>,
-    _footer_focus_in: Subscription,
+    /// The controls of the status screen that scroll into view on focus, by name.
+    zones: std::cell::RefCell<std::collections::HashMap<SharedString, FocusZone>>,
+}
+
+/// A control that the page scrolls into view when it gets the keyboard focus.
+struct FocusZone {
+    handle: FocusHandle,
+    /// Where the last draw put the control, in window coordinates.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The control held the focus at the last draw.
+    focused: Rc<Cell<bool>>,
 }
 
 /// The scroll offset that brings `target` (window coordinates) into the view of `scroll` with the
@@ -824,6 +831,55 @@ fn offset_to_show(scroll: &ScrollHandle, target: Bounds<Pixels>) -> Option<Point
 }
 
 impl AppView {
+    /// `child` in a box that scrolls the page by the least amount to show it when it gets the
+    /// keyboard focus. The box takes no tab stop: the control inside it keeps its own.
+    fn in_view(
+        &self,
+        name: impl Into<SharedString>,
+        child: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> Div {
+        let name = name.into();
+        let mut zones = self.zones.borrow_mut();
+        let zone = zones.entry(name).or_insert_with(|| FocusZone {
+            handle: cx.focus_handle(),
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            focused: Rc::new(Cell::new(false)),
+        });
+        let (handle, bounds, focused) = (
+            zone.handle.clone(),
+            zone.bounds.clone(),
+            zone.focused.clone(),
+        );
+        let scroll = self.page_scroll.clone();
+        let watch = handle.clone();
+        div()
+            .relative()
+            .flex_none()
+            .track_focus(&handle)
+            // Records where the control is, and scrolls to it when the focus has just entered it.
+            .child(
+                canvas(
+                    move |at, window, cx| {
+                        bounds.set(at);
+                        let now = watch.contains_focused(window, cx);
+                        if now
+                            && !focused.get()
+                            && let Some(offset) = offset_to_show(&scroll, at)
+                        {
+                            scroll.set_offset(offset);
+                            window.refresh();
+                        }
+                        focused.set(now);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(child)
+    }
+
     fn new(
         screen: Screen,
         engine: Engine,
@@ -834,21 +890,8 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         let page_scroll = ScrollHandle::new();
-        let footer_focus = cx.focus_handle();
-        let footer_bounds = Rc::new(Cell::new(Bounds::default()));
-        let _footer_focus_in = cx.on_focus_in(&footer_focus, window, {
-            let (scroll, bounds) = (page_scroll.clone(), footer_bounds.clone());
-            move |_, window, _| {
-                if let Some(offset) = offset_to_show(&scroll, bounds.get()) {
-                    scroll.set_offset(offset);
-                    window.refresh();
-                }
-            }
-        });
         Self {
-            footer_focus,
-            footer_bounds,
-            _footer_focus_in,
+            zones: Default::default(),
             engine,
             runner,
             bundled,
@@ -3768,12 +3811,12 @@ mod tests {
         );
     }
 
-    /// Tab moves the focus to a button of the footer that lies below the cards. A window of the
-    /// smallest size must scroll that button into view. GPUI records the `debug_selector` bounds
-    /// only when `debug_assertions` are on.
+    /// Tab and Shift+Tab move the focus through every control of the status screen. In a window of
+    /// the smallest size each control that gets the focus must lie in the view of the page, so the
+    /// page scrolls down and up. GPUI records no bounds when `debug_assertions` are off.
     #[cfg(all(feature = "snapshot", debug_assertions))]
     #[gpui::test]
-    fn tabbing_to_the_footer_buttons_in_the_smallest_window_scrolls_them_into_view(
+    fn tab_and_shift_tab_keep_the_focused_control_in_view_in_the_smallest_window(
         cx: &mut gpui::TestAppContext,
     ) {
         use super::{MIN_HEIGHT, MIN_WIDTH};
@@ -3799,35 +3842,72 @@ mod tests {
                 });
             }
         };
+        draw(cx);
         let shown = |cx: &mut gpui::VisualTestContext, id: &'static str| {
             cx.debug_bounds(id)
                 .is_some_and(|b| b.top() >= gpui::px(0.) && b.bottom() <= gpui::px(MIN_HEIGHT))
         };
-        draw(cx);
         assert!(
             !shown(cx, "check"),
             "the test needs the button below the fold at first"
         );
-        // The focus listeners of GPUI run for an active window only.
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         draw(cx);
-        let footer = view.read_with(cx, |view, _| view.footer_focus.clone());
-        let mut reached = false;
-        for _ in 0..80 {
+        // The controls that hold the focus and the window that the page shows, after each step.
+        let in_view = |cx: &mut gpui::VisualTestContext| -> Option<bool> {
+            let zones: Vec<_> = view.read_with(cx, |view, _| {
+                view.zones
+                    .borrow()
+                    .iter()
+                    .map(|(name, zone)| (name.clone(), zone.handle.clone(), zone.bounds.get()))
+                    .collect()
+            });
+            let page = view.read_with(cx, |view, _| view.page_scroll.bounds());
+            zones
+                .into_iter()
+                .find(|(_, handle, _)| cx.update(|window, cx| handle.contains_focused(window, cx)))
+                .map(|(name, _, at)| {
+                    let inside = at.top() >= page.top() && at.bottom() <= page.bottom();
+                    if !inside {
+                        eprintln!("{name} lies at {at:?}, the page shows {page:?}");
+                    }
+                    inside
+                })
+        };
+        let mut seen = Vec::new();
+        for _ in 0..40 {
             cx.update(|window, cx| window.focus_next(cx));
             draw(cx);
-            if cx.update(|window, cx| footer.contains_focused(window, cx)) {
-                reached = true;
-                break;
+            if let Some(inside) = in_view(cx) {
+                seen.push(inside);
             }
         }
-        assert!(reached, "Tab reaches a button of the footer");
-        assert!(shown(cx, "checks"), "Show all results is in view");
-        // The next Tab reaches Check now, and it stays in view.
-        cx.update(|window, cx| window.focus_next(cx));
-        draw(cx);
-        assert!(shown(cx, "check"), "Check now is in view");
+        assert!(seen.len() >= 3, "Tab reaches the controls of the page");
+        assert!(
+            seen.iter().all(|inside| *inside),
+            "Tab keeps the control in view"
+        );
+        assert!(
+            shown(cx, "check") || shown(cx, "checks"),
+            "the footer is in view at the end"
+        );
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            cx.update(|window, cx| window.focus_prev(cx));
+            draw(cx);
+            if let Some(inside) = in_view(cx) {
+                seen.push(inside);
+            }
+        }
+        assert!(
+            seen.len() >= 3,
+            "Shift+Tab reaches the controls of the page"
+        );
+        assert!(
+            seen.iter().all(|inside| *inside),
+            "Shift+Tab keeps the control in view"
+        );
     }
 
     /// A click on an action button during a step is not lost: the button is not disabled, its

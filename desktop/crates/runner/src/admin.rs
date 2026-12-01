@@ -114,7 +114,13 @@ impl Settings {
 
     fn save_at(&self, path: &Path) -> Result<(), String> {
         let _lock = Self::lock(path)?;
-        let theme = Self::load_at(path).map_or(self.theme, |stored| stored.theme);
+        // A file that cannot be read is not overwritten: the copy of the theme here may be older.
+        // A file that is read but damaged is replaced, as the cluster settings need a save.
+        let theme = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice::<Self>(&bytes).map_or(self.theme, |s| s.theme),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.theme,
+            Err(error) => return Err(error.to_string()),
+        };
         Self {
             theme,
             ..self.clone()
@@ -141,16 +147,21 @@ impl Settings {
     }
 
     fn write(&self, path: &Path) -> Result<(), String> {
+        use std::io::Write;
         let temporary = path.with_extension("tmp");
-        std::fs::write(
-            &temporary,
-            serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        if cfg!(windows) && path.exists() {
-            std::fs::remove_file(path).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(temporary, path).map_err(|e| e.to_string())
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        let mut staged = std::fs::File::create(&temporary).map_err(|e| e.to_string())?;
+        staged
+            .write_all(&bytes)
+            .and_then(|()| staged.sync_all())
+            .map_err(|e| e.to_string())?;
+        drop(staged);
+        // The rename replaces the old file in one step on every platform (MoveFileExW with
+        // REPLACE_EXISTING on Windows), so a crash never leaves the settings missing.
+        std::fs::rename(&temporary, path).map_err(|e| {
+            let _ = std::fs::remove_file(&temporary);
+            e.to_string()
+        })
     }
 }
 

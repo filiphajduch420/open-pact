@@ -16,16 +16,23 @@ fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
 
 /// A colour function that takes a number written in the code: `rgb(0x16202b)`, `rgba(0)`,
 /// `hsla(0., 0., 0., 1.)`. A call that takes a token, as `rgb(pal().ink)`, is the way to write one.
+/// The text is a whole file, so a call that breaks across lines, as `rgba(\n 0)`, is found too.
 fn colour_call_with_literal(text: &str) -> bool {
-    ["rgb(", "rgba(", "hsla(", "hsl("].iter().any(|call| {
-        text.match_indices(call).any(|(at, _)| {
+    colour_call_offset(text).is_some()
+}
+
+/// The offset of the first colour call with a number written in the code.
+fn colour_call_offset(text: &str) -> Option<usize> {
+    ["rgb(", "rgba(", "hsla(", "hsl("].iter().find_map(|call| {
+        text.match_indices(call).find_map(|(at, _)| {
             let word_before = text[..at]
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
             let first = text[at + call.len()..].trim_start().chars().next();
             // `hsl(` and `hsla(` take no token: any call to them is a literal colour.
-            !word_before && (call.starts_with("hsl") || first.is_some_and(|c| c.is_ascii_digit()))
+            (!word_before && (call.starts_with("hsl") || first.is_some_and(|c| c.is_ascii_digit())))
+                .then_some(at)
         })
     })
 }
@@ -68,9 +75,23 @@ fn no_colour_is_written_outside_the_theme_module() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        for (number, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
-            if colour_call_with_literal(code) || hex_colour_at(code) {
+        // Comments go, line by line, with the line breaks kept so a line number still fits.
+        let code: String = text
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(at) = colour_call_offset(&code) {
+            let number = code[..at].matches('\n').count();
+            found.push(format!(
+                "{}:{}: {}",
+                path.display(),
+                number + 1,
+                code.lines().nth(number).unwrap_or("").trim()
+            ));
+        }
+        for (number, line) in code.lines().enumerate() {
+            if hex_colour_at(line) {
                 found.push(format!(
                     "{}:{}: {}",
                     path.display(),
@@ -107,4 +128,7 @@ fn the_scan_knows_a_colour_call_with_a_number_from_one_with_a_token() {
     assert!(!colour_call_with_literal("div().bg(rgb(pal().ink))"));
     assert!(!colour_call_with_literal("Hsla::from(rgba(p.scrim))"));
     assert!(!colour_call_with_literal("fn xrgb(1)"));
+    assert!(colour_call_with_literal("let c = rgba(\n    0,\n);"));
+    assert!(colour_call_with_literal("let c = rgb(\n\n  0x16202b);"));
+    assert!(!colour_call_with_literal("let c = rgb(\n  pal().ink);"));
 }

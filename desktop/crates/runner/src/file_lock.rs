@@ -2,22 +2,19 @@
 //! file. Each change reads the file, edits one key and writes it back, so the whole change runs
 //! under this lock and no copy writes a value it read before another copy wrote.
 
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-/// How long a lock file may stand before it counts as left by a crashed copy.
-const STALE: Duration = Duration::from_secs(10);
+/// How many times `lock` tries, and how long it waits between tries: about three seconds in all.
 const TRIES: u32 = 150;
 const WAIT: Duration = Duration::from_millis(20);
 
-/// Holds the lock until it is dropped.
+/// Holds the lock until it is dropped. The OS frees the lock when the file closes, also when the
+/// copy that holds it crashes, so no lock stays behind and the file itself is never deleted.
 #[derive(Debug)]
-pub struct Guard(PathBuf);
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+pub struct Guard {
+    _file: File,
 }
 
 /// The lock file of `settings`: the same name with `.lock` added.
@@ -27,37 +24,25 @@ fn lock_path(settings: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Waits for the lock of `settings` and takes it. `create_new` fails when the file exists, so only
-/// one copy holds it. A lock file older than ten seconds is left by a crashed copy and is removed.
+/// Waits for the lock of `settings` and takes it: an advisory OS lock on the lock file (`flock` on
+/// Unix, `LockFileEx` on Windows). Only one copy holds it at a time.
 pub fn lock(settings: &Path) -> Result<Guard, String> {
     let path = lock_path(settings);
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
     for _ in 0..TRIES {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => return Ok(Guard(path)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::metadata(&path)
-                    .and_then(|meta| meta.modified())
-                    .ok()
-                    .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-                    .is_some_and(|age| age > STALE);
-                if stale {
-                    let _ = std::fs::remove_file(&path);
-                } else {
-                    std::thread::sleep(WAIT);
-                }
-            }
-            // On Windows a file that another copy is deleting reports access denied for a moment.
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && path.exists() => {
-                std::thread::sleep(WAIT);
-            }
-            Err(error) => return Err(error.to_string()),
+        match file.try_lock() {
+            Ok(()) => return Ok(Guard { _file: file }),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(WAIT),
+            Err(TryLockError::Error(error)) => return Err(error.to_string()),
         }
     }
     Err(format!("{} is in use by another copy", settings.display()))
@@ -68,7 +53,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_second_lock_waits_for_the_first_and_a_dropped_lock_frees_the_file() {
+    fn a_second_lock_waits_for_the_first_and_a_dropped_lock_frees_it() {
         let folder = tempfile::tempdir().unwrap();
         let settings = folder.path().join("settings.json");
         let first = lock(&settings).unwrap();
@@ -80,21 +65,14 @@ mod tests {
         assert!(!waiting.is_finished(), "the second lock waits");
         drop(first);
         waiting.join().unwrap().unwrap();
-        assert!(
-            !lock_path(&settings).exists(),
-            "the last drop removes the file"
-        );
     }
 
     #[test]
-    fn a_lock_left_by_a_crashed_copy_is_taken_over() {
+    fn a_lock_file_left_behind_does_not_hold_the_lock() {
         let folder = tempfile::tempdir().unwrap();
         let settings = folder.path().join("settings.json");
-        let file = std::fs::File::create(lock_path(&settings)).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(60))
-            .unwrap();
-        drop(file);
-        assert!(lock(&settings).is_ok());
+        std::fs::File::create(lock_path(&settings)).unwrap();
+        assert!(lock(&settings).is_ok(), "only an open lock holds the lock");
     }
 
     #[test]

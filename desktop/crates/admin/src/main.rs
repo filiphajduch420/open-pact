@@ -172,6 +172,9 @@ struct AppView {
     show_history: bool,
     overview: Option<Overview>,
     error: Option<String>,
+    /// Why the last theme save failed. A save that works clears it, and the connection error is
+    /// not touched by it.
+    theme_error: Option<String>,
     status: Option<String>,
     busy: bool,
     terminal: bool,
@@ -279,6 +282,7 @@ impl AppView {
             show_history: false,
             overview: None,
             error: None,
+            theme_error: None,
             status: None,
             busy: false,
             terminal: false,
@@ -295,8 +299,8 @@ impl AppView {
     }
 
     /// Shows and saves the theme. The file keeps its other settings. A save that fails keeps the
-    /// theme for this run, and the error line says why. A save that works leaves the error line
-    /// as it is: a connection error stays until the next operation replaces it.
+    /// theme for this run, and its own error line says why. A save that works clears only that line:
+    /// a connection error stays until the next operation replaces it.
     fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
         self.theme = choice;
         set_theme(choice, cx);
@@ -305,9 +309,9 @@ impl AppView {
     }
 
     fn theme_saved(&mut self, saved: Result<(), String>) {
-        if let Err(error) = saved {
-            self.error = Some((words::ADMIN.theme.save_failed)(&error));
-        }
+        self.theme_error = saved
+            .err()
+            .map(|error| (words::ADMIN.theme.save_failed)(&error));
     }
 
     /// The kubectl program from the field, as saved settings would use it.
@@ -1702,6 +1706,9 @@ impl Render for AppView {
             if let Some(error) = &self.error {
                 main = main.child(banner(error.clone(), pal().bad, pal().bad_wash));
             }
+            if let Some(error) = &self.theme_error {
+                main = main.child(banner(error.clone(), pal().bad, pal().bad_wash));
+            }
         }
         let mut root = div()
             .relative()
@@ -2252,8 +2259,21 @@ mod tests {
             Some("kubectl: forbidden".into())
         );
         view.update(cx, |view, _| view.theme_saved(Err("disk full".into())));
-        let shown = view.read_with(cx, |view, _| view.error.clone()).unwrap();
+        let shown = view
+            .read_with(cx, |view, _| view.theme_error.clone())
+            .unwrap();
         assert!(shown.contains("disk full"), "{shown}");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.error.clone()),
+            Some("kubectl: forbidden".into()),
+            "the connection error stays beside it"
+        );
+        view.update(cx, |view, _| view.theme_saved(Ok(())));
+        assert_eq!(view.read_with(cx, |view, _| view.theme_error.clone()), None);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.error.clone()),
+            Some("kubectl: forbidden".into())
+        );
     }
 
     #[test]

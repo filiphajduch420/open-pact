@@ -989,6 +989,17 @@ pub fn set_theme(choice: ThemeChoice, cx: &mut App) {
         ThemeChoice::System => None,
     });
     restyle(choice, appearance_is_dark(cx.window_appearance()), cx);
+    // A click handler runs while GPUI holds its window out of the window list, so `restyle` skips
+    // that window. The frames are styled again once the handler has returned.
+    cx.defer(style_frames);
+}
+
+/// Styles the frame of every open window for the palette that is active now.
+fn style_frames(cx: &mut App) {
+    let dark = theme::pal().is_dark();
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, _| style_frame(window, dark));
+    }
 }
 
 /// Sets the title bar of `window` dark or light. GPUI sets the frame appearance on macOS only, so
@@ -1007,13 +1018,18 @@ fn style_frame(window: &Window, dark: bool) {
     };
     let value = i32::from(dark);
     // SAFETY: `handle` is the live window handle of `window`, and `value` outlives the call.
-    unsafe {
+    let result = unsafe {
         DwmSetWindowAttribute(
             handle.hwnd.get() as _,
             DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
             std::ptr::from_ref(&value).cast(),
             std::mem::size_of::<i32>() as u32,
-        );
+        )
+    };
+    // A failed call leaves the title bar as it is. The code is logged once, not at every redraw.
+    if result < 0 {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        LOGGED.call_once(|| eprintln!("DwmSetWindowAttribute failed: HRESULT {result:#010x}"));
     }
 }
 
@@ -1097,8 +1113,13 @@ pub fn watch_appearance(window: &mut Window, cx: &mut App) {
     style_frame(window, theme::pal().is_dark());
     window
         .observe_window_appearance(|window, cx| {
-            if cx.try_global::<ThemeSetting>().map(|setting| setting.0) == Some(ThemeChoice::System)
-            {
+            // GPUI sets the title bar for the appearance of the OS, also under a fixed choice of the
+            // app, so the frame follows the palette again after each change.
+            let fixed = cx.try_global::<ThemeSetting>().map(|setting| setting.0)
+                != Some(ThemeChoice::System);
+            if fixed {
+                style_frame(window, theme::pal().is_dark());
+            } else {
                 let palette = resolve(ThemeChoice::System, appearance_is_dark(window.appearance()));
                 if palette != theme::pal() {
                     restyle(

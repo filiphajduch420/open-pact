@@ -268,13 +268,15 @@ impl AppView {
                     )
                     .when_some(command, |row, command| {
                         row.child(
-                            div().flex_none().child(
+                            self.in_view(
+                                "cli-update",
                                 Button::new("cli-update")
                                     .label(w.update.update_button)
                                     .small()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.run(Operation::UpdateCli(command.clone()), cx)
                                     })),
+                                cx,
                             ),
                         )
                     }),
@@ -349,12 +351,14 @@ impl AppView {
                                 .child(w.status.send_results_automatically),
                         )
                         .child(
-                            div().flex_none().child(
+                            self.in_view(
+                                "schedule",
                                 Switch::new("schedule")
                                     .checked(consented)
                                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                         this.run(Operation::Schedule(*checked), cx)
                                     })),
+                                cx,
                             ),
                         ),
                 )
@@ -390,16 +394,20 @@ impl AppView {
                 .child(job_text(w, &raw))
                 .when(install_button_shown(&status.schedule, &raw), |value| {
                     value.child(
-                        Button::new("install-job")
-                            .label(if self.system_route {
-                                w.status.install_job_administrator
-                            } else {
-                                w.issue.install_job
-                            })
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.run(Operation::Schedule(true), cx)
-                            })),
+                        self.in_view(
+                            "install-job",
+                            Button::new("install-job")
+                                .label(if self.system_route {
+                                    w.status.install_job_administrator
+                                } else {
+                                    w.issue.install_job
+                                })
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.run(Operation::Schedule(true), cx)
+                                })),
+                            cx,
+                        ),
                     )
                 })
                 .into_any_element()
@@ -450,15 +458,6 @@ impl AppView {
         view = view.child(
             div()
                 .id("footer")
-                .track_focus(&self.footer_focus)
-                .relative()
-                // Records where the footer is, for the scroll to a button that gets the focus.
-                .child({
-                    let bounds = self.footer_bounds.clone();
-                    canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {})
-                        .absolute()
-                        .size_full()
-                })
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -477,36 +476,47 @@ impl AppView {
                         .child(
                             actions()
                                 .child(
-                                    Button::new("checks")
-                                        .debug_selector(|| "checks".to_owned())
-                                        .label(if self.all_controls {
-                                            w.status.hide_every_check
-                                        } else {
-                                            w.status.show_every_check
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.all_controls = !this.all_controls;
-                                            cx.notify();
-                                        })),
+                                    self.in_view(
+                                        "checks",
+                                        Button::new("checks")
+                                            .debug_selector(|| "checks".to_owned())
+                                            .label(if self.all_controls {
+                                                w.status.hide_every_check
+                                            } else {
+                                                w.status.show_every_check
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.all_controls = !this.all_controls;
+                                                cx.notify();
+                                            })),
+                                        cx,
+                                    ),
                                 )
-                                .child(FocusingButton {
-                                    id: ElementId::from("check"),
-                                    button: Button::new("check")
-                                        .label(check_now.label)
-                                        .primary()
-                                        .debug_selector(|| "check".to_owned())
-                                        .loading(check_now.loading)
-                                        // Without an icon the button shows no spinner, only a dimmed label.
-                                        .when(check_now.loading, |button| {
-                                            button.icon(gpui_component::IconName::Loader)
-                                        }),
-                                    focus_now: refocus_check,
-                                    focus_on_click: true,
-                                    on_click: Box::new(move |_, _, cx| {
-                                        view_for_check
-                                            .update(cx, |this, cx| this.start(Operation::Check, cx))
-                                    }),
-                                }),
+                                .child(
+                                    self.in_view(
+                                        "check",
+                                        FocusingButton {
+                                            id: ElementId::from("check"),
+                                            button: Button::new("check")
+                                                .label(check_now.label)
+                                                .primary()
+                                                .debug_selector(|| "check".to_owned())
+                                                .loading(check_now.loading)
+                                                // Without an icon the button shows no spinner, only a dimmed label.
+                                                .when(check_now.loading, |button| {
+                                                    button.icon(gpui_component::IconName::Loader)
+                                                }),
+                                            focus_now: refocus_check,
+                                            focus_on_click: true,
+                                            on_click: Box::new(move |_, _, cx| {
+                                                view_for_check.update(cx, |this, cx| {
+                                                    this.start(Operation::Check, cx)
+                                                })
+                                            }),
+                                        },
+                                        cx,
+                                    ),
+                                ),
                         )
                         .when_some(check_line, |right, (text, good)| {
                             right.child(
@@ -552,37 +562,49 @@ impl AppView {
                 .flex()
                 .gap_1()
                 .child(
-                    self.button(
+                    self.in_view(
                         "refresh",
-                        w.status.refresh_status,
-                        |_, _| Operation::Status,
-                        false,
+                        self.button(
+                            "refresh",
+                            w.status.refresh_status,
+                            |_, _| Operation::Status,
+                            false,
+                            cx,
+                        )
+                        .ghost()
+                        .small(),
                         cx,
-                    )
-                    .ghost()
-                    .small(),
+                    ),
                 )
                 .child(
-                    self.button(
+                    self.in_view(
                         "changes",
-                        w.issue.review_changes,
-                        |_, _| Operation::Changes,
-                        false,
+                        self.button(
+                            "changes",
+                            w.issue.review_changes,
+                            |_, _| Operation::Changes,
+                            false,
+                            cx,
+                        )
+                        .ghost()
+                        .small(),
                         cx,
-                    )
-                    .ghost()
-                    .small(),
+                    ),
                 )
                 .child(
-                    self.button(
+                    self.in_view(
                         "uninstall",
-                        w.remove.button,
-                        |_, _| Operation::UninstallPreview,
-                        false,
+                        self.button(
+                            "uninstall",
+                            w.remove.button,
+                            |_, _| Operation::UninstallPreview,
+                            false,
+                            cx,
+                        )
+                        .ghost()
+                        .small(),
                         cx,
-                    )
-                    .ghost()
-                    .small(),
+                    ),
                 ),
         )
     }
@@ -625,13 +647,17 @@ impl AppView {
                 .when(is_check && check_now.loading, |button| {
                     button.icon(gpui_component::IconName::Loader)
                 });
-            FocusingButton {
-                id,
-                button,
-                focus_now: false,
-                focus_on_click: is_check,
-                on_click: Box::new(on_click),
-            }
+            self.in_view(
+                format!("issue-action-{index}"),
+                FocusingButton {
+                    id,
+                    button,
+                    focus_now: false,
+                    focus_on_click: is_check,
+                    on_click: Box::new(on_click),
+                },
+                cx,
+            )
         });
         let waiting = item.rows.as_ref().is_some_and(|rows| rows.fixed);
         let mut card = card()
