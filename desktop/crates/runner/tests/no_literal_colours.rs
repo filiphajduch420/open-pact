@@ -103,7 +103,11 @@ fn colour_call_offset(text: &str) -> Option<usize> {
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
             // Rust allows white space between the name and the bracket.
             let arguments = text[at + call.len()..].trim_start().strip_prefix('(')?;
-            let first = arguments.trim_start().chars().next();
+            // Any number of brackets may sit before the number: `rgba((0))`.
+            let first = arguments
+                .trim_start_matches(|c: char| c == '(' || c.is_whitespace())
+                .chars()
+                .next();
             // `hsl(` and `hsla(` take no token: any call to them is a literal colour.
             (!word_before && (call.starts_with("hsl") || first.is_some_and(|c| c.is_ascii_digit())))
                 .then_some(at)
@@ -214,4 +218,7 @@ fn the_scan_knows_a_colour_call_with_a_number_from_one_with_a_token() {
     assert!(!colour_call_with_literal("let c = rgb(/* x */ pal().ink);"));
     assert!(colour_call_with_literal(r#"let s = "// x"; rgba(0)"#));
     assert!(colour_call_with_literal("let q = '\"'; /* x */ rgba(0)"));
+    assert!(colour_call_with_literal("let c = rgba((0));"));
+    assert!(colour_call_with_literal("let c = rgb( ( (0x16202b)));"));
+    assert!(!colour_call_with_literal("let c = rgb((pal().ink));"));
 }

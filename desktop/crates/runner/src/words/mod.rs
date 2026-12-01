@@ -367,6 +367,8 @@ pub struct IssueWords {
     pub not_on_vpn: &'static str,
     pub fix_one: &'static str,
     pub fix_many: fn(i64) -> String,
+    /// The caption under the number of the ring: what the number counts.
+    pub ring_rules: &'static str,
     pub fix_below: &'static str,
     pub fix_below_one: &'static str,
     pub fix_below_unfixed: &'static str,

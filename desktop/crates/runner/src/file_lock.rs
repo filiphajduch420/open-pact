@@ -63,8 +63,17 @@ static ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static PENDING: (std::sync::Mutex<usize>, std::sync::Condvar) =
     (std::sync::Mutex::new(0), std::sync::Condvar::new());
 
-/// Ends one pending save when dropped, also when the save panics.
+/// A save that runs: counted from the moment its background task starts it, and ended when dropped,
+/// also when the save panics. A save that no task has started yet is not counted, so the quit never
+/// waits on a save that only the blocked thread could start.
 struct Pending;
+
+impl Pending {
+    fn start() -> Self {
+        *PENDING.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Self
+    }
+}
 
 impl Drop for Pending {
     fn drop(&mut self) {
@@ -87,9 +96,8 @@ pub fn wait_for_saves(limit: Duration) -> bool {
 }
 
 impl Latest {
-    /// The number of a choice that is made now. Its save is pending until `run` ends.
+    /// The number of a choice that is made now. Its save counts as pending while `run` runs.
     pub fn next(&self) -> u64 {
-        *PENDING.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
     }
 
@@ -100,7 +108,7 @@ impl Latest {
 
     /// Runs `save` when `number` is still the newest; else it does nothing and gives `None`.
     pub fn run<T>(&self, number: u64, save: impl FnOnce() -> T) -> Option<T> {
-        let _pending = Pending;
+        let _pending = Pending::start();
         let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
         self.is_latest(number).then(save)
     }
@@ -121,17 +129,38 @@ mod tests {
     }
 
     #[test]
-    fn the_quit_waits_for_a_pending_save_and_gives_up_after_its_limit() {
+    fn the_quit_waits_for_a_running_save_and_gives_up_after_its_limit() {
         let latest = Latest::default();
         let number = latest.next();
+        let (started, running) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let save = std::thread::spawn(move || {
+            latest.run(number, || {
+                started.send(()).unwrap();
+                held.recv().unwrap();
+            })
+        });
+        running.recv().unwrap();
         assert!(
             !wait_for_saves(Duration::from_millis(30)),
-            "a save is pending"
+            "a save is running"
         );
         let waiting = std::thread::spawn(|| wait_for_saves(Duration::from_secs(2)));
         std::thread::sleep(Duration::from_millis(50));
-        latest.run(number, || ());
+        release.send(()).unwrap();
+        save.join().unwrap();
         assert!(waiting.join().unwrap(), "the wait ends with the save");
+    }
+
+    #[test]
+    fn a_choice_whose_save_has_not_started_does_not_hold_the_quit() {
+        // The theme changes and the quit comes in the same event: the task of the save has not
+        // started, and the quit thread is the one that must start it.
+        let latest = Latest::default();
+        let _number = latest.next();
+        let begun = std::time::Instant::now();
+        assert!(wait_for_saves(Duration::from_secs(2)), "nothing is counted");
+        assert!(begun.elapsed() < Duration::from_millis(500));
     }
 
     #[test]

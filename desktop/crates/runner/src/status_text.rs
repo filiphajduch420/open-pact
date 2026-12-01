@@ -704,6 +704,17 @@ struct Finding<'a> {
     required: &'a str,
 }
 
+/// A gateway answer that refuses the check for a reason that names no rule the app can map to a
+/// control, such as "<id> is required by a new manifest ...". The time before the colon must be an
+/// RFC 3339 instant, so a connection error of the app is not one.
+pub fn is_unmapped_rejection(message: &str) -> bool {
+    split_answer(message).is_some_and(|answer| {
+        parse_rfc3339(answer.at).is_some()
+            && parse_finding(answer.body).is_none()
+            && parse_missing(answer.body).is_none()
+    })
+}
+
 fn parse_finding(body: &str) -> Option<Finding<'_>> {
     let (id, rest) = body.split_once(" = ")?;
     if id.contains(' ') {

@@ -177,6 +177,9 @@ struct AppView {
     theme_error: Option<String>,
     /// The order of the background saves of the theme.
     theme_saves: runner::file_lock::Latest,
+    /// The scroll of the sidebar. The theme choice scrolls into it when it gets the keyboard focus.
+    sidebar_scroll: ScrollHandle,
+    sidebar_zones: runner::desktop::FocusZones,
     status: Option<String>,
     busy: bool,
     terminal: bool,
@@ -286,6 +289,8 @@ impl AppView {
             error: None,
             theme_error: None,
             theme_saves: Default::default(),
+            sidebar_scroll: ScrollHandle::new(),
+            sidebar_zones: Default::default(),
             status: None,
             busy: false,
             terminal: false,
@@ -1667,6 +1672,7 @@ impl Render for AppView {
             .id("admin-sidebar")
             // A short window scrolls the menu, so the theme choice never covers the terminal.
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .flex()
             .flex_col()
             .size_full()
@@ -1711,9 +1717,15 @@ impl Render for AppView {
                     .child(label(words::ADMIN.theme.label))
                     .child({
                         let entity = cx.entity();
-                        theme_choices(self.theme, &words::ADMIN.theme, move |choice, _, cx| {
-                            entity.update(cx, |view, cx| view.set_theme(choice, cx));
-                        })
+                        runner::desktop::in_view(
+                            &self.sidebar_zones,
+                            &self.sidebar_scroll,
+                            "theme-choice",
+                            theme_choices(self.theme, &words::ADMIN.theme, move |choice, _, cx| {
+                                entity.update(cx, |view, cx| view.set_theme(choice, cx));
+                            }),
+                            cx,
+                        )
                     })
                     // The save error shows on every screen, under the choice it is about.
                     .children(self.theme_error.clone().map(|error| {
@@ -2316,6 +2328,57 @@ mod tests {
         assert_eq!(
             view.read_with(cx, |view, _| view.error.clone()),
             Some("kubectl: forbidden".into())
+        );
+    }
+
+    /// Tab moves the focus to the theme choice of the sidebar. In a window that is too short for the
+    /// whole sidebar the choice must lie in the view of the sidebar, so the sidebar scrolls to it.
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn tab_scrolls_the_sidebar_to_the_theme_choice_in_a_short_window(cx: &mut TestAppContext) {
+        cx.update(runner::desktop::init);
+        let (view, cx) =
+            cx.add_window_view(|window, cx| AppView::new(Settings::default(), window, cx));
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(200.)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        draw(cx);
+        let max = view.read_with(cx, |view, _| view.sidebar_scroll.max_offset().y);
+        assert!(max > gpui::px(0.), "the test needs a sidebar that scrolls");
+        let mut seen = Vec::new();
+        for _ in 0..12 {
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.run_until_parked();
+            for _ in 0..4 {
+                if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                    break;
+                }
+                cx.run_until_parked();
+            }
+            let (handle, at, sidebar) = view.read_with(cx, |view, _| {
+                let zones = view.sidebar_zones.borrow();
+                let zone = &zones["theme-choice"];
+                (
+                    zone.handle.clone(),
+                    zone.bounds.get(),
+                    view.sidebar_scroll.bounds(),
+                )
+            });
+            if cx.update(|window, cx| handle.contains_focused(window, cx)) {
+                seen.push(at.top() >= sidebar.top() && at.bottom() <= sidebar.bottom());
+            }
+        }
+        assert!(!seen.is_empty(), "Tab reaches the theme choice");
+        assert!(
+            seen.iter().all(|inside| *inside),
+            "the choice lies in the view of the sidebar"
         );
     }
 

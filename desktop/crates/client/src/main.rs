@@ -28,9 +28,7 @@ use runner::{
     words::{OpenStep, Words, library_text, policy_text},
 };
 use std::{
-    cell::Cell,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -803,34 +801,7 @@ struct AppView {
     /// How the screen lock time adds up on this Mac, measured when the status screen was built.
     lock: LockSlot,
     /// The controls of the status screen that scroll into view on focus, by name.
-    zones: std::cell::RefCell<std::collections::HashMap<SharedString, FocusZone>>,
-}
-
-/// A control that the page scrolls into view when it gets the keyboard focus.
-struct FocusZone {
-    handle: FocusHandle,
-    /// Where the last draw put the control, in window coordinates.
-    bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// The control held the focus at the last draw.
-    focused: Rc<Cell<bool>>,
-}
-
-/// The scroll offset that brings `target` (window coordinates) into the view of `scroll` with the
-/// least movement, and `None` when it is in view. A target taller than the view shows its top.
-fn offset_to_show(scroll: &ScrollHandle, target: Bounds<Pixels>) -> Option<Point<Pixels>> {
-    let view = scroll.bounds();
-    let margin = px(16.);
-    let mut offset = scroll.offset();
-    if target.size.height + margin > view.size.height || target.top() < view.top() {
-        offset.y += view.top() - target.top();
-    } else if target.bottom() + margin > view.bottom() {
-        offset.y -= target.bottom() + margin - view.bottom();
-    } else {
-        return None;
-    }
-    // The page never scrolls past its end, so the footer at the end needs no more than the end.
-    offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.));
-    Some(offset)
+    zones: runner::desktop::FocusZones,
 }
 
 impl AppView {
@@ -842,48 +813,7 @@ impl AppView {
         child: impl IntoElement,
         cx: &Context<Self>,
     ) -> Div {
-        let name = name.into();
-        let mut zones = self.zones.borrow_mut();
-        let zone = zones.entry(name).or_insert_with(|| FocusZone {
-            handle: cx.focus_handle(),
-            bounds: Rc::new(Cell::new(Bounds::default())),
-            focused: Rc::new(Cell::new(false)),
-        });
-        let (handle, bounds, focused) = (
-            zone.handle.clone(),
-            zone.bounds.clone(),
-            zone.focused.clone(),
-        );
-        let scroll = self.page_scroll.clone();
-        let watch = handle.clone();
-        div()
-            .relative()
-            .flex_none()
-            .track_focus(&handle)
-            // Records where the control is, and scrolls to it when the focus has just entered it.
-            .child(
-                canvas(
-                    move |at, window, cx| {
-                        bounds.set(at);
-                        let now = watch.contains_focused(window, cx);
-                        if now
-                            && !focused.get()
-                            && let Some(offset) = offset_to_show(&scroll, at)
-                        {
-                            scroll.set_offset(offset);
-                            // `refresh` does nothing while GPUI draws; a frame that the next
-                            // frame callback asks for draws the page at the new offset with no
-                            // other input.
-                            window.request_animation_frame();
-                        }
-                        focused.set(now);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(child)
+        runner::desktop::in_view(&self.zones, &self.page_scroll, name, child, cx)
     }
 
     fn new(
@@ -2810,6 +2740,8 @@ impl Render for AppView {
                     .as_ref()
                     .map(|failure| (w.theme.save_failed)(&failure.text(w))),
             );
+        // The element exists only with an error: an empty one would still take a gap of the row.
+        let has_error = self.language_save.is_some() || self.theme_save.is_some();
         let switch = div()
             .flex()
             .flex_wrap()
@@ -2817,7 +2749,7 @@ impl Render for AppView {
             .justify_end()
             .gap_x_4()
             .gap_y_1()
-            .child(save_errors)
+            .when(has_error, |row| row.child(save_errors))
             .child(appearance)
             .child(language);
         // One readable column, centred, so a wide or full-screen window does not stretch lines.

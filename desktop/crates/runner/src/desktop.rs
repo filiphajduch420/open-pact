@@ -869,6 +869,88 @@ pub fn ring_arcs(count: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// A control that a scrolling box shows when it gets the keyboard focus.
+pub struct FocusZone {
+    pub handle: FocusHandle,
+    /// Where the last draw put the control, in window coordinates.
+    pub bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The control held the focus at the last draw.
+    pub focused: Rc<std::cell::Cell<bool>>,
+}
+
+/// The controls of a screen that scroll into view on focus, by name.
+pub type FocusZones = std::cell::RefCell<std::collections::HashMap<SharedString, FocusZone>>;
+
+/// The scroll offset that brings `target` (window coordinates) into the view of `scroll` with the
+/// least movement, and `None` when it is in view. A target taller than the view shows its top.
+pub fn offset_to_show(scroll: &ScrollHandle, target: Bounds<Pixels>) -> Option<Point<Pixels>> {
+    let view = scroll.bounds();
+    let margin = px(16.);
+    let mut offset = scroll.offset();
+    if target.size.height + margin > view.size.height || target.top() < view.top() {
+        offset.y += view.top() - target.top();
+    } else if target.bottom() + margin > view.bottom() {
+        offset.y -= target.bottom() + margin - view.bottom();
+    } else {
+        return None;
+    }
+    // The box never scrolls past its end, so the footer at the end needs no more than the end.
+    offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.));
+    Some(offset)
+}
+
+/// `child` in a box that scrolls `scroll` by the least amount to show it when it gets the keyboard
+/// focus, in either direction of Tab. The box takes no tab stop: the control inside it keeps its own.
+pub fn in_view(
+    zones: &FocusZones,
+    scroll: &ScrollHandle,
+    name: impl Into<SharedString>,
+    child: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let name = name.into();
+    let mut zones = zones.borrow_mut();
+    let zone = zones.entry(name).or_insert_with(|| FocusZone {
+        handle: cx.focus_handle(),
+        bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
+        focused: Rc::new(std::cell::Cell::new(false)),
+    });
+    let (handle, bounds, focused) = (
+        zone.handle.clone(),
+        zone.bounds.clone(),
+        zone.focused.clone(),
+    );
+    let scroll = scroll.clone();
+    let watch = handle.clone();
+    div()
+        .relative()
+        .flex_none()
+        .track_focus(&handle)
+        // Records where the control is, and scrolls to it when the focus has just entered it.
+        .child(
+            canvas(
+                move |at, window, cx| {
+                    bounds.set(at);
+                    let now = watch.contains_focused(window, cx);
+                    if now
+                        && !focused.get()
+                        && let Some(offset) = offset_to_show(&scroll, at)
+                    {
+                        scroll.set_offset(offset);
+                        // `refresh` does nothing while GPUI draws; a frame that the next frame
+                        // callback asks for draws the box at the new offset with no other input.
+                        window.request_animation_frame();
+                    }
+                    focused.set(now);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(child)
+}
+
 /// A ring of coloured segments with `centre` in the middle: one segment per judged rule.
 pub fn status_ring(colors: Vec<u32>, centre: impl IntoElement) -> Div {
     // One colour in a ring of one segment fills both halves.

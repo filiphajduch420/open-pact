@@ -358,6 +358,7 @@ pub const WORDS: Words = Words {
         not_on_vpn: "Nejste připojeni k firemní VPN",
         fix_one: "Opravte 1 věc",
         fix_many: |count: i64| format!("Opravte {count} {}", plural(count, "věc", "věci", "věcí")),
+        ring_rules: "pravidla",
         fix_below: "Opravte položky níže a potom stiskněte Zkontrolovat teď.",
         fix_below_one: "Opravte položku níže a potom stiskněte Zkontrolovat teď.",
         fix_below_unfixed: "Opravte položky bez označení Opraveno a pak stiskněte Zkontrolovat teď.",

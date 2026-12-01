@@ -7,6 +7,7 @@ use gpui_component::Icon;
 use gpui_kit_assets::IconName;
 use open_pact_core::timestamp::parse_rfc3339;
 use runner::rejection::this_os;
+use runner::status_text::is_unmapped_rejection;
 use time::OffsetDateTime;
 
 /// The icon of an item: the control it is about, else the job or the VPN, else a neutral one.
@@ -50,9 +51,25 @@ fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool) -> Vec<u32> {
 /// item that names a control. A stale background job, an unreachable gateway, a failed VPN probe, an
 /// update notice and the approval state are the state of the app or the network, so the ring does
 /// not count them; the headline still does.
-fn ring_shape(rules: usize, shown: &[IssueView], fixed: usize) -> (usize, usize) {
+///
+/// A rejection reason that names no rule ("is required by a new manifest") is one failing segment of
+/// its own, and a refused check never leaves the ring without one: the ring shows no check mark
+/// after a rejection.
+fn ring_shape(
+    rules: usize,
+    shown: &[IssueView],
+    fixed: usize,
+    unmapped: usize,
+    refused: bool,
+) -> (usize, usize) {
     let judged = shown.iter().filter(|item| item.control.is_some()).count();
-    (rules.max(judged), judged.saturating_sub(fixed))
+    let mut total = rules.max(judged) + unmapped;
+    let mut to_fix = judged.saturating_sub(fixed) + unmapped;
+    if refused && to_fix == 0 {
+        total += 1;
+        to_fix = 1;
+    }
+    (total, to_fix)
 }
 
 /// A label over a value, the two halves of a column of an item card.
@@ -171,7 +188,12 @@ impl AppView {
                 .filter(|control| this_os().is_some_and(|os| control.required.contains_key(&os)))
                 .count()
         });
-        let (total, to_fix) = ring_shape(rules, &shown, fixed);
+        let unmapped = status
+            .issues
+            .iter()
+            .filter(|issue| is_unmapped_rejection(&issue.message))
+            .count();
+        let (total, to_fix) = ring_shape(rules, &shown, fixed, unmapped, refused);
         let bad = refused || head.tone == Tone::Bad;
         let fix_color = if bad { pal().bad } else { pal().warn };
         let colors = ring_colors(head.tone == Tone::Idle, total, to_fix, bad);
@@ -184,15 +206,29 @@ impl AppView {
                 .text_color(rgb(pal().good))
                 .into_any_element()
         } else {
+            let ink = rgb(if fix_color == pal().bad {
+                pal().bad_ink
+            } else {
+                pal().warn_ink
+            });
             div()
-                .text_size(px(22.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if fix_color == pal().bad {
-                    pal().bad_ink
-                } else {
-                    pal().warn_ink
-                }))
-                .child(to_fix.to_string())
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_color(ink)
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .line_height(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(to_fix.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .line_height(px(10.))
+                        .child(w.issue.ring_rules),
+                )
                 .into_any_element()
         };
         let mut view = column().gap(px(10.)).child(
@@ -774,7 +810,7 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     // Named imports: a glob would bring in the `#[gpui::test]` macro in place of `#[test]`.
-    use super::{pal, ring_colors, ring_shape};
+    use super::{is_unmapped_rejection, pal, ring_colors, ring_shape};
     use open_pact_client::status::{Issue, Urgency};
     use runner::lang::Lang;
     use runner::status_text::{Device, IssueView, issue_view_local};
@@ -805,9 +841,9 @@ mod tests {
             view("The background job is stale."),
             view("The signed VPN probe failed."),
         ];
-        assert_eq!(ring_shape(0, &items, 0), (2, 2));
-        assert_eq!(ring_shape(5, &items, 1), (5, 1));
-        let (total, to_fix) = ring_shape(0, &items, 0);
+        assert_eq!(ring_shape(0, &items, 0, 0, false), (2, 2));
+        assert_eq!(ring_shape(5, &items, 1, 0, false), (5, 1));
+        let (total, to_fix) = ring_shape(0, &items, 0, 0, false);
         assert_eq!(
             ring_colors(false, total, to_fix, false),
             vec![pal().warn, pal().warn]
@@ -817,8 +853,28 @@ mod tests {
     #[test]
     fn an_unreachable_gateway_alone_is_no_failing_segment() {
         let items = [view("Gateway at https://gw.example: connection refused")];
-        assert_eq!(ring_shape(2, &items, 0), (2, 0));
-        assert_eq!(ring_shape(0, &items, 0), (0, 0));
+        assert_eq!(ring_shape(2, &items, 0, 0, false), (2, 0));
+        assert_eq!(ring_shape(0, &items, 0, 0, false), (0, 0));
+    }
+
+    #[test]
+    fn a_rejection_that_names_no_rule_is_a_failing_segment() {
+        let text = "Gateway at 2026-11-16T10:53:00Z: password_min_length is required by a new manifest \
+                    that waits for your acceptance; run `open-pact-client accept`, access ends in 24h";
+        assert!(is_unmapped_rejection(text));
+        assert!(!is_unmapped_rejection(
+            "Gateway at 2026-11-16T10:53:00Z: firewall = off, on required"
+        ));
+        assert!(!is_unmapped_rejection(
+            "Gateway at https://gw.example: connection refused"
+        ));
+        assert!(!is_unmapped_rejection("The background job is stale."));
+        let items = [rule("firewall"), view(text)];
+        assert_eq!(ring_shape(2, &items, 0, 1, true), (3, 2));
+        // A refused check with nothing mapped still shows one failing segment, never the check mark.
+        assert_eq!(ring_shape(2, &[], 0, 0, true), (3, 1));
+        assert_eq!(ring_shape(0, &[], 0, 0, true), (1, 1));
+        assert_eq!(ring_shape(0, &[], 0, 0, false), (0, 0));
     }
 
     #[test]

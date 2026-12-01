@@ -333,6 +333,7 @@ pub const WORDS: Words = Words {
         not_on_vpn: "Not connected to the company VPN",
         fix_one: "Fix 1 thing",
         fix_many: |count: i64| format!("Fix {count} things"),
+        ring_rules: "rules",
         fix_below: "Fix the items below, then press Check now.",
         fix_below_one: "Fix the item below, then press Check now.",
         fix_below_unfixed: "Fix the items not marked Fixed, then press Check now.",
