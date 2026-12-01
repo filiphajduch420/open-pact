@@ -46,14 +46,12 @@ fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool) -> Vec<u32> {
     }
 }
 
-/// The segments of the ring and how many of them are to fix. A failed VPN probe is an outage of
-/// the network, not the result of a rule, so the ring does not count it; the headline names it.
-fn ring_shape(rules: usize, status: &Report, fixed: usize) -> (usize, usize) {
-    let judged = status
-        .issues
-        .iter()
-        .filter(|issue| !is_vpn_probe(issue))
-        .count();
+/// The segments of the ring and how many of them are to fix. A segment is the result of a rule: an
+/// item that names a control. A stale background job, an unreachable gateway, a failed VPN probe, an
+/// update notice and the approval state are the state of the app or the network, so the ring does
+/// not count them; the headline still does.
+fn ring_shape(rules: usize, shown: &[IssueView], fixed: usize) -> (usize, usize) {
+    let judged = shown.iter().filter(|item| item.control.is_some()).count();
     (rules.max(judged), judged.saturating_sub(fixed))
 }
 
@@ -173,7 +171,7 @@ impl AppView {
                 .filter(|control| this_os().is_some_and(|os| control.required.contains_key(&os)))
                 .count()
         });
-        let (total, to_fix) = ring_shape(rules, status, fixed);
+        let (total, to_fix) = ring_shape(rules, &shown, fixed);
         let bad = refused || head.tone == Tone::Bad;
         let fix_color = if bad { pal().bad } else { pal().warn };
         let colors = ring_colors(head.tone == Tone::Idle, total, to_fix, bad);
@@ -776,34 +774,51 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     // Named imports: a glob would bring in the `#[gpui::test]` macro in place of `#[test]`.
-    #[cfg(feature = "snapshot")]
-    use super::ring_shape;
-    use super::{pal, ring_colors};
-    #[cfg(feature = "snapshot")]
+    use super::{pal, ring_colors, ring_shape};
     use open_pact_client::status::{Issue, Urgency};
-    #[cfg(feature = "snapshot")]
-    use runner::{samples, status_text::is_vpn_probe};
+    use runner::lang::Lang;
+    use runner::status_text::{Device, IssueView, issue_view_local};
 
-    #[cfg(feature = "snapshot")]
-    #[test]
-    fn a_vpn_outage_is_no_rule_result_so_the_ring_stays_all_ok() {
-        let mut status = samples::report_good();
-        status.issues.push(Issue {
+    fn view(message: &str) -> IssueView {
+        let issue = Issue {
             urgency: Urgency::Action,
-            message: "The signed VPN probe failed.".into(),
-            fix: Some("Connect the company VPN, then retry.".into()),
-            command: Some("open-pact-client check".into()),
+            message: message.into(),
+            fix: None,
+            command: None,
             stop_job_command: None,
-            deadline: "No grace deadline follows from the VPN probe.".into(),
-        });
-        assert!(is_vpn_probe(&status.issues[0]));
-        let (total, to_fix) = ring_shape(2, &status, 0);
-        assert_eq!((total, to_fix), (2, 0));
+            deadline: String::new(),
+        };
+        issue_view_local(Lang::En.words(), &issue, None, None, &Device::default())
+    }
+
+    fn rule(id: &str) -> IssueView {
+        view(&format!(
+            "Gateway at 2026-11-16T10:53:00Z: {id} = off, on required, access ends in 19h"
+        ))
+    }
+
+    #[test]
+    fn only_rule_results_are_ring_segments() {
+        let items = [
+            rule("firewall"),
+            rule("disk_encryption"),
+            view("The background job is stale."),
+            view("The signed VPN probe failed."),
+        ];
+        assert_eq!(ring_shape(0, &items, 0), (2, 2));
+        assert_eq!(ring_shape(5, &items, 1), (5, 1));
+        let (total, to_fix) = ring_shape(0, &items, 0);
         assert_eq!(
             ring_colors(false, total, to_fix, false),
-            vec![pal().good, pal().good]
+            vec![pal().warn, pal().warn]
         );
-        assert_eq!(ring_shape(0, &status, 0), (0, 0));
+    }
+
+    #[test]
+    fn an_unreachable_gateway_alone_is_no_failing_segment() {
+        let items = [view("Gateway at https://gw.example: connection refused")];
+        assert_eq!(ring_shape(2, &items, 0), (2, 0));
+        assert_eq!(ring_shape(0, &items, 0), (0, 0));
     }
 
     #[test]

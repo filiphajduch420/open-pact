@@ -315,9 +315,13 @@ impl AppView {
                 .background_executor()
                 .spawn(async move { saves.run(number, || Settings::save_theme(choice)) })
                 .await;
-            // A save that a newer choice replaced says nothing: the newer one reports.
+            // A save that a newer choice replaced says nothing: the newer one reports. A result that
+            // arrives after a newer choice was made says nothing either.
             let Some(saved) = saved else { return };
             this.update(cx, |view, cx| {
+                if !view.theme_saves.is_latest(number) {
+                    return;
+                }
                 view.theme_saved(saved);
                 cx.notify();
             })
@@ -1655,7 +1659,14 @@ impl Render for AppView {
         };
         let wide = self.screen == Screen::Results
             || (self.screen == Screen::Manifest && !self.show_history);
+        // The title bar call of Windows cannot show its failure without a console.
+        if let Some(failure) = runner::desktop::take_frame_failure() {
+            self.admin.runner.note("Title bar colour", &failure);
+        }
         let sidebar = div()
+            .id("admin-sidebar")
+            // A short window scrolls the menu, so the theme choice never covers the terminal.
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .size_full()
@@ -1703,7 +1714,15 @@ impl Render for AppView {
                         theme_choices(self.theme, &words::ADMIN.theme, move |choice, _, cx| {
                             entity.update(cx, |view, cx| view.set_theme(choice, cx));
                         })
-                    }),
+                    })
+                    // The save error shows on every screen, under the choice it is about.
+                    .children(self.theme_error.clone().map(|error| {
+                        div()
+                            .id("theme-save-error")
+                            .text_size(px(12.))
+                            .text_color(rgb(pal().bad))
+                            .child(error)
+                    })),
             )
             .child(self.connection(cx));
         let mut main = if wide {
@@ -1731,9 +1750,6 @@ impl Render for AppView {
                 main = main.child(note(status.clone()));
             }
             if let Some(error) = &self.error {
-                main = main.child(banner(error.clone(), pal().bad, pal().bad_wash));
-            }
-            if let Some(error) = &self.theme_error {
                 main = main.child(banner(error.clone(), pal().bad, pal().bad_wash));
             }
         }

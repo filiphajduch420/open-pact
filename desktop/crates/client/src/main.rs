@@ -991,9 +991,13 @@ impl AppView {
                     })
                 })
                 .await;
-            // A save that a newer choice replaced says nothing: the newer one reports.
+            // A save that a newer choice replaced says nothing: the newer one reports. A result that
+            // arrives after a newer choice was made says nothing either.
             let Some(failure) = failure else { return };
             this.update(cx, |view, cx| {
+                if !view.language_saves.is_latest(number) {
+                    return;
+                }
                 if failure.is_none() {
                     view.language_load = None;
                 }
@@ -1024,6 +1028,9 @@ impl AppView {
                 .await;
             let Some(failure) = failure else { return };
             this.update(cx, |view, cx| {
+                if !view.theme_saves.is_latest(number) {
+                    return;
+                }
                 view.theme_save = failure;
                 cx.notify();
             })
@@ -2784,6 +2791,25 @@ impl Render for AppView {
         let appearance = theme_switch(self.theme, &w.theme, move |theme, _, cx| {
             entity.update(cx, |view, cx| view.set_theme(theme, cx));
         });
+        // A save error sits beside the switches, in the fixed header, so it is in view on every page.
+        let save_errors = div()
+            .id("save-errors")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(12.))
+            .text_color(rgb(pal().bad))
+            .children(
+                self.language_save
+                    .as_ref()
+                    .map(|failure| (w.chrome.save_failed)(&failure.text(w))),
+            )
+            .children(
+                self.theme_save
+                    .as_ref()
+                    .map(|failure| (w.theme.save_failed)(&failure.text(w))),
+            );
         let switch = div()
             .flex()
             .flex_wrap()
@@ -2791,6 +2817,7 @@ impl Render for AppView {
             .justify_end()
             .gap_x_4()
             .gap_y_1()
+            .child(save_errors)
             .child(appearance)
             .child(language);
         // One readable column, centred, so a wide or full-screen window does not stretch lines.
@@ -2817,20 +2844,6 @@ impl Render for AppView {
         }
         if let Some(text) = self.error_text() {
             page = page.child(banner(text, pal().bad, pal().bad_wash));
-        }
-        if let Some(failure) = &self.language_save {
-            page = page.child(banner(
-                (w.chrome.save_failed)(&failure.text(w)),
-                pal().bad,
-                pal().bad_wash,
-            ));
-        }
-        if let Some(failure) = &self.theme_save {
-            page = page.child(banner(
-                (w.theme.save_failed)(&failure.text(w)),
-                pal().bad,
-                pal().bad_wash,
-            ));
         }
         if let Some(failure) = &self.language_load {
             page = page.child(banner(

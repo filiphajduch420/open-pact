@@ -95,13 +95,15 @@ fn without_comments(text: &str) -> String {
 
 /// The offset of the first colour call with a number written in the code.
 fn colour_call_offset(text: &str) -> Option<usize> {
-    ["rgb(", "rgba(", "hsla(", "hsl("].iter().find_map(|call| {
+    ["rgb", "rgba", "hsla", "hsl"].iter().find_map(|call| {
         text.match_indices(call).find_map(|(at, _)| {
             let word_before = text[..at]
                 .chars()
                 .next_back()
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
-            let first = text[at + call.len()..].trim_start().chars().next();
+            // Rust allows white space between the name and the bracket.
+            let arguments = text[at + call.len()..].trim_start().strip_prefix('(')?;
+            let first = arguments.trim_start().chars().next();
             // `hsl(` and `hsla(` take no token: any call to them is a literal colour.
             (!word_before && (call.starts_with("hsl") || first.is_some_and(|c| c.is_ascii_digit())))
                 .then_some(at)
@@ -203,6 +205,10 @@ fn the_scan_knows_a_colour_call_with_a_number_from_one_with_a_token() {
     ));
     assert!(colour_call_with_literal("let c = rgba(// why\n 0);"));
     assert!(colour_call_with_literal("rgba(/* a /* nested */ b */ 0)"));
+    assert!(colour_call_with_literal("let c = rgba /* why */ (0);"));
+    assert!(colour_call_with_literal("let c = rgb\n    (0x16202b);"));
+    assert!(!colour_call_with_literal("let c = rgb (pal().ink);"));
+    assert!(!colour_call_with_literal("let rgba = 0;"));
     assert!(!colour_call_with_literal("// rgba(0)\nlet c = 1;"));
     assert!(!colour_call_with_literal("/* rgb(0x16202b) */ let c = 1;"));
     assert!(!colour_call_with_literal("let c = rgb(/* x */ pal().ink);"));

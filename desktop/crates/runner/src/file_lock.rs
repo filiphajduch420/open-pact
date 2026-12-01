@@ -58,9 +58,38 @@ pub struct Latest(std::sync::Arc<std::sync::atomic::AtomicU64>);
 /// written with no other save of this process in between.
 static ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// How many saves of this process were started and have not run to their end, and the wake-up for
+/// the quit that waits for them.
+static PENDING: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// Ends one pending save when dropped, also when the save panics.
+struct Pending;
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let mut count = PENDING.0.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        PENDING.1.notify_all();
+    }
+}
+
+/// Waits until no save is pending, at most `limit`. False when a save is still pending then. The
+/// app calls it when it quits, so a choice that still waits for the lock is not lost with the
+/// window.
+pub fn wait_for_saves(limit: Duration) -> bool {
+    let count = PENDING.0.lock().unwrap_or_else(|e| e.into_inner());
+    let (count, _) = PENDING
+        .1
+        .wait_timeout_while(count, limit, |count| *count > 0)
+        .unwrap_or_else(|e| e.into_inner());
+    *count == 0
+}
+
 impl Latest {
-    /// The number of a choice that is made now.
+    /// The number of a choice that is made now. Its save is pending until `run` ends.
     pub fn next(&self) -> u64 {
+        *PENDING.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
     }
 
@@ -71,6 +100,7 @@ impl Latest {
 
     /// Runs `save` when `number` is still the newest; else it does nothing and gives `None`.
     pub fn run<T>(&self, number: u64, save: impl FnOnce() -> T) -> Option<T> {
+        let _pending = Pending;
         let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
         self.is_latest(number).then(save)
     }
@@ -88,6 +118,20 @@ mod tests {
         assert_eq!(latest.run(first, || "old"), None);
         assert_eq!(latest.run(second, || "new"), Some("new"));
         assert!(latest.is_latest(second) && !latest.is_latest(first));
+    }
+
+    #[test]
+    fn the_quit_waits_for_a_pending_save_and_gives_up_after_its_limit() {
+        let latest = Latest::default();
+        let number = latest.next();
+        assert!(
+            !wait_for_saves(Duration::from_millis(30)),
+            "a save is pending"
+        );
+        let waiting = std::thread::spawn(|| wait_for_saves(Duration::from_secs(2)));
+        std::thread::sleep(Duration::from_millis(50));
+        latest.run(number, || ());
+        assert!(waiting.join().unwrap(), "the wait ends with the save");
     }
 
     #[test]

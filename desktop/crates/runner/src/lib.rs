@@ -346,6 +346,21 @@ impl Runner {
         }
     }
 
+    /// A line in the log for a failure that no command made, such as a failed system call: `title`
+    /// stands where the command would, and `text` is its error.
+    pub fn note(&self, title: &str, text: &str) {
+        self.log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(CommandLog {
+                program: title.to_owned(),
+                stderr: text.to_owned(),
+                exit: Some(1),
+                end: End::Ended,
+                ..Default::default()
+            });
+    }
+
     pub fn logs(&self) -> Vec<CommandLog> {
         self.log.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

@@ -1339,6 +1339,9 @@ pub fn set_menus(cx: &mut App, name: &str, words: &MenuWords) {
     ]);
 }
 
+/// How long the quit waits for a save that is still pending.
+const SAVE_WAIT_AT_QUIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// What the app starts with: the language and the theme that it saved, or the defaults.
 pub struct Start {
     pub lang: Lang,
@@ -1365,6 +1368,13 @@ pub fn launch<V: Render + 'static>(
         init_with(cx, start.theme);
         window_keys(cx);
         set_menus(cx, name, &start.lang.words().menu);
+        // A choice that still waits for the settings lock is saved before the app ends. The wait
+        // blocks here, because GPUI gives an async quit hook only a moment.
+        cx.on_app_quit(|_| {
+            crate::file_lock::wait_for_saves(SAVE_WAIT_AT_QUIT);
+            std::future::ready(())
+        })
+        .detach();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
