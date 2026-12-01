@@ -786,6 +786,9 @@ struct AppView {
     theme: ThemeChoice,
     /// Why the last save of the theme choice failed. A save that works clears it.
     theme_save: Option<lang::Failure>,
+    /// The order of the background saves of the language and of the theme.
+    language_saves: runner::file_lock::Latest,
+    theme_saves: runner::file_lock::Latest,
     /// The zip copy of this app that an earlier install left behind, when this one is the package.
     old_copy: Option<PathBuf>,
     /// The client uninstall has a step to do here. The invitation screen offers the removal then.
@@ -868,7 +871,10 @@ impl AppView {
                             && let Some(offset) = offset_to_show(&scroll, at)
                         {
                             scroll.set_offset(offset);
-                            window.refresh();
+                            // `refresh` does nothing while GPUI draws; a frame that the next
+                            // frame callback asks for draws the page at the new offset with no
+                            // other input.
+                            window.request_animation_frame();
                         }
                         focused.set(now);
                     },
@@ -930,6 +936,8 @@ impl AppView {
             language_load: None,
             theme: ThemeChoice::System,
             theme_save: None,
+            language_saves: Default::default(),
+            theme_saves: Default::default(),
             old_copy: None,
             removable: false,
             package: false,
@@ -967,23 +975,61 @@ impl AppView {
     }
 
     /// Shows the window in `lang` and saves the choice. Choosing the shown language again saves it
-    /// again. A save that fails keeps `lang` for this run, and the banner says why.
+    /// again. The save waits for the settings lock on the background, so the click returns at once.
+    /// A save that fails keeps `lang` for this run, and the banner says why.
     fn set_language(&mut self, lang: Lang, cx: &mut Context<Self>) {
         self.show_language(lang, cx);
-        let failure = lang::save_choice(lang::settings_path().as_deref(), lang);
-        if failure.is_none() {
-            self.language_load = None;
-        }
-        self.language_save = failure;
+        let saves = self.language_saves.clone();
+        let number = saves.next();
+        cx.spawn(async move |this, cx| {
+            let order = saves.clone();
+            let failure = cx
+                .background_executor()
+                .spawn(async move {
+                    order.run(number, || {
+                        lang::save_choice(lang::settings_path().as_deref(), lang)
+                    })
+                })
+                .await;
+            // A save that a newer choice replaced says nothing: the newer one reports.
+            let Some(failure) = failure else { return };
+            this.update(cx, |view, cx| {
+                if failure.is_none() {
+                    view.language_load = None;
+                }
+                view.language_save = failure;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
-    /// Shows the window in `theme` and saves the choice. A save that fails keeps `theme` for this
-    /// run, and the banner says why.
+    /// Shows the window in `theme` and saves the choice on the background. A save that fails keeps
+    /// `theme` for this run, and the banner says why.
     fn set_theme(&mut self, theme: ThemeChoice, cx: &mut Context<Self>) {
         self.theme = theme;
         runner::desktop::set_theme(theme, cx);
-        self.theme_save = lang::save_theme(lang::settings_path().as_deref(), theme);
+        let saves = self.theme_saves.clone();
+        let number = saves.next();
+        cx.spawn(async move |this, cx| {
+            let failure = cx
+                .background_executor()
+                .spawn(async move {
+                    saves.run(number, || {
+                        lang::save_theme(lang::settings_path().as_deref(), theme)
+                    })
+                })
+                .await;
+            let Some(failure) = failure else { return };
+            this.update(cx, |view, cx| {
+                view.theme_save = failure;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -2721,6 +2767,12 @@ impl Render for AppView {
                 window.on_next_frame(move |_, cx| cx.notify(view));
             });
         }
+        // The title bar call of Windows cannot show its failure without a console.
+        if let Some(failure) = runner::desktop::take_frame_failure() {
+            self.engine
+                .log
+                .record("Title bar colour", Err::<String, _>(failure));
+        }
         let content = self.content(cx);
         // The status button took the flag if it was drawn; on another screen it lapses.
         self.refocus_check = false;
@@ -2742,12 +2794,7 @@ impl Render for AppView {
             .child(appearance)
             .child(language);
         // One readable column, centred, so a wide or full-screen window does not stretch lines.
-        let mut page = column()
-            .w_full()
-            .min_w_0()
-            .max_w(px(960.))
-            .gap_4()
-            .child(switch);
+        let mut page = column().w_full().min_w_0().max_w(px(960.)).gap_4();
         if let Some(old) = &self.old_copy {
             page = page.child(banner(
                 (w.chrome.old_zip_copy)(&old.display().to_string()),
@@ -2808,6 +2855,20 @@ impl Render for AppView {
             }
             _ => pal().page,
         };
+        // The switches stay above the page, so they never scroll out of the reach of the keyboard.
+        let header = div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .px_7()
+            .pt_4()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(960.))
+                    .debug_selector(|| "switches".to_owned())
+                    .child(switch),
+            );
         let page = div()
             .id("client")
             .flex()
@@ -2827,6 +2888,7 @@ impl Render for AppView {
             .text_color(rgb(pal().ink))
             .text_size(px(15.))
             .children(banner)
+            .child(header)
             .child(page)
             .child(terminal_drawer_with(
                 w,
@@ -3842,6 +3904,8 @@ mod tests {
                 });
             }
         };
+        // The set-up draws by hand. The steps below do not: a key press moves the focus, and the
+        // frames that GPUI itself asks for must show the control in view.
         draw(cx);
         let shown = |cx: &mut gpui::VisualTestContext, id: &'static str| {
             cx.debug_bounds(id)
@@ -3854,6 +3918,18 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         draw(cx);
+        // What a running app does after a key press: no input comes, only the frames that the page
+        // asks for. A test window has no frame loop, so each requested frame is delivered here; no
+        // draw is forced, and a page that asks for no frame stays where the key press left it.
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            for _ in 0..4 {
+                if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                    break;
+                }
+                cx.run_until_parked();
+            }
+        };
         // The controls that hold the focus and the window that the page shows, after each step.
         let in_view = |cx: &mut gpui::VisualTestContext| -> Option<bool> {
             let zones: Vec<_> = view.read_with(cx, |view, _| {
@@ -3878,7 +3954,7 @@ mod tests {
         let mut seen = Vec::new();
         for _ in 0..40 {
             cx.update(|window, cx| window.focus_next(cx));
-            draw(cx);
+            settle(cx);
             if let Some(inside) = in_view(cx) {
                 seen.push(inside);
             }
@@ -3892,10 +3968,15 @@ mod tests {
             shown(cx, "check") || shown(cx, "checks"),
             "the footer is in view at the end"
         );
+        // The switches are fixed above the page: still in view with the page scrolled to its end.
+        assert!(
+            shown(cx, "switches"),
+            "the theme and language switches stay in view while the page is scrolled"
+        );
         let mut seen = Vec::new();
         for _ in 0..40 {
             cx.update(|window, cx| window.focus_prev(cx));
-            draw(cx);
+            settle(cx);
             if let Some(inside) = in_view(cx) {
                 seen.push(inside);
             }

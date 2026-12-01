@@ -1026,11 +1026,36 @@ fn style_frame(window: &Window, dark: bool) {
             std::mem::size_of::<i32>() as u32,
         )
     };
-    // A failed call leaves the title bar as it is. The code is logged once, not at every redraw.
+    // A failed call leaves the title bar as it is. The code is kept once, not at every redraw.
     if result < 0 {
-        static LOGGED: std::sync::Once = std::sync::Once::new();
-        LOGGED.call_once(|| eprintln!("DwmSetWindowAttribute failed: HRESULT {result:#010x}"));
+        record_frame_failure(result);
     }
+}
+
+/// The first failed title-bar call, until the app takes it into its IT details.
+static FRAME_FAILURE: std::sync::Mutex<(bool, Option<String>)> =
+    std::sync::Mutex::new((false, None));
+
+/// Keeps the failed `HRESULT` of the title-bar call, the first one only. The app started from the
+/// file manager has no console, so `stderr` shows nothing; the app reads it with
+/// `take_frame_failure`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn record_frame_failure(hresult: i32) {
+    let mut slot = FRAME_FAILURE.lock().unwrap_or_else(|e| e.into_inner());
+    if !slot.0 {
+        let text = format!("DwmSetWindowAttribute failed: HRESULT {hresult:#010x}");
+        eprintln!("{text}");
+        *slot = (true, Some(text));
+    }
+}
+
+/// The failure of the title-bar call that the app has not seen yet, once.
+pub fn take_frame_failure() -> Option<String> {
+    FRAME_FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .1
+        .take()
 }
 
 #[cfg(not(windows))]
@@ -1407,7 +1432,8 @@ pub fn snapshot<V: Render + 'static>(
 mod tests {
     use super::{
         CheckOutcome, CheckPrompt, SIDEBAR_MIN, SIDEBAR_WIDTH, app_menu, appearance_is_dark,
-        check_outcome, check_prompt, exit_line, may_check_now, ring_arcs, sidebar_max_for,
+        check_outcome, check_prompt, exit_line, may_check_now, record_frame_failure, ring_arcs,
+        sidebar_max_for, take_frame_failure,
     };
     use crate::update::{CheckError, UpdateState};
     use crate::words::{CS, EN};
@@ -1633,5 +1659,17 @@ mod tests {
     fn the_menu_keeps_its_minimum_in_a_narrow_window() {
         assert_eq!(sidebar_max_for(px(300.)), SIDEBAR_MIN);
         assert!(SIDEBAR_WIDTH >= SIDEBAR_MIN);
+    }
+
+    #[test]
+    fn a_failed_title_bar_call_reaches_the_it_details_once() {
+        assert_eq!(take_frame_failure(), None);
+        record_frame_failure(-2147024809);
+        record_frame_failure(-1);
+        let text = take_frame_failure().expect("the first failure is kept");
+        assert!(text.contains("HRESULT 0x80070057"), "{text}");
+        assert_eq!(take_frame_failure(), None, "the app takes it once");
+        record_frame_failure(-1);
+        assert_eq!(take_frame_failure(), None, "later failures add nothing");
     }
 }

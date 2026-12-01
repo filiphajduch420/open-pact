@@ -17,8 +17,80 @@ fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
 /// A colour function that takes a number written in the code: `rgb(0x16202b)`, `rgba(0)`,
 /// `hsla(0., 0., 0., 1.)`. A call that takes a token, as `rgb(pal().ink)`, is the way to write one.
 /// The text is a whole file, so a call that breaks across lines, as `rgba(\n 0)`, is found too.
+/// Comments are not code: `rgba(/* x */ 0)` is a call with a number.
 fn colour_call_with_literal(text: &str) -> bool {
-    colour_call_offset(text).is_some()
+    colour_call_offset(&without_comments(text)).is_some()
+}
+
+/// `text` with every `/* */` and `//` comment blanked out. Each line break stays, and a comment
+/// becomes one space, so the line numbers still fit and the code around it stays apart. A comment
+/// marker inside a string literal is not a comment.
+fn without_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut code = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if in_string {
+            code.push(c);
+            if c == '\\' {
+                code.extend(next);
+                i += 1;
+            } else if c == '"' {
+                in_string = false;
+            }
+            i += 1;
+        } else if c == '"' {
+            in_string = true;
+            code.push(c);
+            i += 1;
+        } else if c == '\'' && (next == Some('\\') || chars.get(i + 2) == Some(&'\'')) {
+            // A char literal such as `'"'` or `'\n'`, not a lifetime.
+            let end = if next == Some('\\') {
+                chars
+                    .iter()
+                    .skip(i + 3)
+                    .position(|x| *x == '\'')
+                    .map_or(chars.len(), |p| i + 3 + p + 1)
+            } else {
+                i + 3
+            };
+            code.extend(&chars[i..end]);
+            i = end;
+        } else if c == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            code.push(' ');
+        } else if c == '/' && next == Some('*') {
+            code.push(' ');
+            i += 2;
+            let mut depth = 1;
+            while depth > 0 && i < chars.len() {
+                match (chars[i], chars.get(i + 1)) {
+                    ('*', Some('/')) => {
+                        depth -= 1;
+                        i += 2;
+                    }
+                    ('/', Some('*')) => {
+                        depth += 1;
+                        i += 2;
+                    }
+                    ('\n', _) => {
+                        code.push('\n');
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+        } else {
+            code.push(c);
+            i += 1;
+        }
+    }
+    code
 }
 
 /// The offset of the first colour call with a number written in the code.
@@ -75,12 +147,7 @@ fn no_colour_is_written_outside_the_theme_module() {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        // Comments go, line by line, with the line breaks kept so a line number still fits.
-        let code: String = text
-            .lines()
-            .map(|line| line.split("//").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let code = without_comments(&text);
         if let Some(at) = colour_call_offset(&code) {
             let number = code[..at].matches('\n').count();
             found.push(format!(
@@ -131,4 +198,14 @@ fn the_scan_knows_a_colour_call_with_a_number_from_one_with_a_token() {
     assert!(colour_call_with_literal("let c = rgba(\n    0,\n);"));
     assert!(colour_call_with_literal("let c = rgb(\n\n  0x16202b);"));
     assert!(!colour_call_with_literal("let c = rgb(\n  pal().ink);"));
+    assert!(colour_call_with_literal(
+        "let c = rgba(/* transparent */ 0);"
+    ));
+    assert!(colour_call_with_literal("let c = rgba(// why\n 0);"));
+    assert!(colour_call_with_literal("rgba(/* a /* nested */ b */ 0)"));
+    assert!(!colour_call_with_literal("// rgba(0)\nlet c = 1;"));
+    assert!(!colour_call_with_literal("/* rgb(0x16202b) */ let c = 1;"));
+    assert!(!colour_call_with_literal("let c = rgb(/* x */ pal().ink);"));
+    assert!(colour_call_with_literal(r#"let s = "// x"; rgba(0)"#));
+    assert!(colour_call_with_literal("let q = '\"'; /* x */ rgba(0)"));
 }

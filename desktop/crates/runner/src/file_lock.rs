@@ -48,9 +48,47 @@ pub fn lock(settings: &Path) -> Result<Guard, String> {
     Err(format!("{} is in use by another copy", settings.display()))
 }
 
+/// Orders the saves of one setting that a window starts in the background. Each choice takes a
+/// number; only the save of the newest number writes, so a slow older save never lands after a
+/// newer one.
+#[derive(Clone, Default, Debug)]
+pub struct Latest(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+/// One background save at a time inside this process, so that the number is checked and the file
+/// written with no other save of this process in between.
+static ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl Latest {
+    /// The number of a choice that is made now.
+    pub fn next(&self) -> u64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    /// Whether no newer choice was made after `number`.
+    pub fn is_latest(&self, number: u64) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == number
+    }
+
+    /// Runs `save` when `number` is still the newest; else it does nothing and gives `None`.
+    pub fn run<T>(&self, number: u64, save: impl FnOnce() -> T) -> Option<T> {
+        let _order = ORDER.lock().unwrap_or_else(|e| e.into_inner());
+        self.is_latest(number).then(save)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_save_of_the_newest_choice_runs() {
+        let latest = Latest::default();
+        let first = latest.next();
+        let second = latest.next();
+        assert_eq!(latest.run(first, || "old"), None);
+        assert_eq!(latest.run(second, || "new"), Some("new"));
+        assert!(latest.is_latest(second) && !latest.is_latest(first));
+    }
 
     #[test]
     fn a_second_lock_waits_for_the_first_and_a_dropped_lock_frees_it() {

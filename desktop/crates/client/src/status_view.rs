@@ -46,6 +46,17 @@ fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool) -> Vec<u32> {
     }
 }
 
+/// The segments of the ring and how many of them are to fix. A failed VPN probe is an outage of
+/// the network, not the result of a rule, so the ring does not count it; the headline names it.
+fn ring_shape(rules: usize, status: &Report, fixed: usize) -> (usize, usize) {
+    let judged = status
+        .issues
+        .iter()
+        .filter(|issue| !is_vpn_probe(issue))
+        .count();
+    (rules.max(judged), judged.saturating_sub(fixed))
+}
+
 /// A label over a value, the two halves of a column of an item card.
 fn column_of(label: &str, value: String, color: u32, under: Option<String>) -> Div {
     div()
@@ -154,7 +165,6 @@ impl AppView {
                 .is_some_and(|claim| claim.response == "denied");
 
         // The hero: one segment per judged rule, the items to fix last.
-        let to_fix = status.issues.len().saturating_sub(fixed);
         let rules = device.manifest.map_or(0, |manifest| {
             manifest
                 .body()
@@ -163,7 +173,7 @@ impl AppView {
                 .filter(|control| this_os().is_some_and(|os| control.required.contains_key(&os)))
                 .count()
         });
-        let total = rules.max(status.issues.len());
+        let (total, to_fix) = ring_shape(rules, status, fixed);
         let bad = refused || head.tone == Tone::Bad;
         let fix_color = if bad { pal().bad } else { pal().warn };
         let colors = ring_colors(head.tone == Tone::Idle, total, to_fix, bad);
@@ -766,7 +776,35 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     // Named imports: a glob would bring in the `#[gpui::test]` macro in place of `#[test]`.
+    #[cfg(feature = "snapshot")]
+    use super::ring_shape;
     use super::{pal, ring_colors};
+    #[cfg(feature = "snapshot")]
+    use open_pact_client::status::{Issue, Urgency};
+    #[cfg(feature = "snapshot")]
+    use runner::{samples, status_text::is_vpn_probe};
+
+    #[cfg(feature = "snapshot")]
+    #[test]
+    fn a_vpn_outage_is_no_rule_result_so_the_ring_stays_all_ok() {
+        let mut status = samples::report_good();
+        status.issues.push(Issue {
+            urgency: Urgency::Action,
+            message: "The signed VPN probe failed.".into(),
+            fix: Some("Connect the company VPN, then retry.".into()),
+            command: Some("open-pact-client check".into()),
+            stop_job_command: None,
+            deadline: "No grace deadline follows from the VPN probe.".into(),
+        });
+        assert!(is_vpn_probe(&status.issues[0]));
+        let (total, to_fix) = ring_shape(2, &status, 0);
+        assert_eq!((total, to_fix), (2, 0));
+        assert_eq!(
+            ring_colors(false, total, to_fix, false),
+            vec![pal().good, pal().good]
+        );
+        assert_eq!(ring_shape(0, &status, 0), (0, 0));
+    }
 
     #[test]
     fn an_accepted_check_with_no_rule_and_nothing_to_fix_is_one_ok_segment() {

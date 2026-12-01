@@ -175,6 +175,8 @@ struct AppView {
     /// Why the last theme save failed. A save that works clears it, and the connection error is
     /// not touched by it.
     theme_error: Option<String>,
+    /// The order of the background saves of the theme.
+    theme_saves: runner::file_lock::Latest,
     status: Option<String>,
     busy: bool,
     terminal: bool,
@@ -283,6 +285,7 @@ impl AppView {
             overview: None,
             error: None,
             theme_error: None,
+            theme_saves: Default::default(),
             status: None,
             busy: false,
             terminal: false,
@@ -304,7 +307,23 @@ impl AppView {
     fn set_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
         self.theme = choice;
         set_theme(choice, cx);
-        self.theme_saved(Settings::save_theme(choice));
+        // The save waits for the settings lock on the background, so the click returns at once.
+        let saves = self.theme_saves.clone();
+        let number = saves.next();
+        cx.spawn(async move |this, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move { saves.run(number, || Settings::save_theme(choice)) })
+                .await;
+            // A save that a newer choice replaced says nothing: the newer one reports.
+            let Some(saved) = saved else { return };
+            this.update(cx, |view, cx| {
+                view.theme_saved(saved);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -628,13 +647,7 @@ impl AppView {
             .child(div().text_color(rgb(pal().ink_2)).child("The admin app uses your kubectl access. It saves a local backup before each manifest change and syncs the server history."))
             .child(column().gap_1p5().child(label("Cluster")).child(cluster).when_some(cluster_line, |field, line| field.child(muted(line))))
             .child(column().gap_1p5().child(label("Namespace")).child(namespace).when_some(namespace_line, |field, line| field.child(muted(line))))
-            .child(column().gap_1p5().child(label("kubectl path (optional)")).child(Input::new(&self.kubectl_input)))
-            .child(column().gap_1p5().child(label(words::ADMIN.theme.label)).child({
-                let entity = cx.entity();
-                theme_choices(self.theme, &words::ADMIN.theme, move |choice, _, cx| {
-                    entity.update(cx, |view, cx| view.set_theme(choice, cx));
-                })
-            }));
+            .child(column().gap_1p5().child(label("kubectl path (optional)")).child(Input::new(&self.kubectl_input)));
         if self.overview.is_some() {
             let folder = self.admin.backup_dir();
             view = view.child(
@@ -1678,6 +1691,20 @@ impl Render for AppView {
                 }),
             )
             .child(div().flex_1())
+            // Fixed in the menu, which never scrolls, so the keyboard always reaches it in view.
+            .child(
+                column()
+                    .gap_1p5()
+                    .px(px(6.))
+                    .pb_3()
+                    .child(label(words::ADMIN.theme.label))
+                    .child({
+                        let entity = cx.entity();
+                        theme_choices(self.theme, &words::ADMIN.theme, move |choice, _, cx| {
+                            entity.update(cx, |view, cx| view.set_theme(choice, cx));
+                        })
+                    }),
+            )
             .child(self.connection(cx));
         let mut main = if wide {
             div()

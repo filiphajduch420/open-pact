@@ -186,6 +186,16 @@ impl Failure {
     }
 }
 
+/// The settings that a save keeps. A missing or damaged file keeps the defaults. A file that exists
+/// but cannot be read is no reason to replace it: the save refuses, as the administrator app does,
+/// so that the other choice in the file is not lost.
+fn kept_settings(path: &Path) -> Result<Settings, Failure> {
+    match load(path) {
+        Err(failure @ Failure::Read(_)) => Err(failure),
+        other => Ok(other.unwrap_or_default()),
+    }
+}
+
 /// Saves `lang` as the choice at `path`. `None` means that the save worked.
 pub fn save_choice(path: Option<&Path>, lang: Lang) -> Option<Failure> {
     let Some(path) = path else {
@@ -197,7 +207,10 @@ pub fn save_choice(path: Option<&Path>, lang: Lang) -> Option<Failure> {
         Ok(lock) => lock,
         Err(error) => return Some(Failure::Write(error)),
     };
-    let kept = load(path).unwrap_or_default();
+    let kept = match kept_settings(path) {
+        Ok(kept) => kept,
+        Err(failure) => return Some(failure),
+    };
     save(
         path,
         &Settings {
@@ -219,7 +232,10 @@ pub fn save_theme(path: Option<&Path>, choice: ThemeChoice) -> Option<Failure> {
         Ok(lock) => lock,
         Err(error) => return Some(Failure::Write(error)),
     };
-    let kept = load(path).unwrap_or_default();
+    let kept = match kept_settings(path) {
+        Ok(kept) => kept,
+        Err(failure) => return Some(failure),
+    };
     save(
         path,
         &Settings {
@@ -364,6 +380,30 @@ mod tests {
         assert_eq!(
             start_language(Some(&path)),
             (Lang::system(), Some(Failure::Damaged))
+        );
+    }
+
+    #[test]
+    fn a_save_refuses_when_the_file_exists_but_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder in the place of the file: it exists, and reading it fails with an error that
+        // is neither "not found" nor "not UTF-8".
+        let path = dir.path().join("settings.json");
+        std::fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            save_theme(Some(&path), ThemeChoice::Dark),
+            Some(Failure::Read(_))
+        ));
+        assert!(matches!(
+            save_choice(Some(&path), Lang::Cs),
+            Some(Failure::Read(_))
+        ));
+        assert!(path.is_dir(), "the unreadable file is left as it is");
+        assert!(
+            names_in(dir.path())
+                .iter()
+                .all(|name| !name.to_string_lossy().ends_with(".tmp")),
+            "no staged file is left"
         );
     }
 
