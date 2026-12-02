@@ -4862,7 +4862,12 @@ mod tests {
             draw(cx);
             answer(&view, cx, current_state_answer());
             draw(cx);
-            view.update_in(cx, |view, _, _| view.screen = Screen::Install);
+            // The focus that enters the button scrolls the page in this draw; that is not the
+            // pending scroll of the next frames. The other screen starts at the top.
+            view.update_in(cx, |view, _, _| {
+                view.screen = Screen::Install;
+                view.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            });
             for _ in 0..3 {
                 cx.update(|window, cx| window.simulate_next_frame(cx));
             }
