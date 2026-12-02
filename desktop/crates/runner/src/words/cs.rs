@@ -435,6 +435,7 @@ pub const WORDS: Words = Words {
         now_label: "Teď na počítači",
         required_label: "Firma vyžaduje",
         checked_at: |when: &str| format!("zkontrolováno {when}"),
+        read_now_note: "přečteno teď",
         fixes_wait: "Opravy čekají na kontrolu firmy",
         could_not_be_read: |name: &str| format!("Aplikace nemohla zkontrolovat: {name}"),
         finding: |name: &str, value: &str, required: &str| {

@@ -2693,12 +2693,39 @@ impl Render for AppView {
             // The page is shared by every screen: a scroll that waits for the next frame is dropped
             // when another screen is shown by then.
             let anchor = self.check_anchor.clone();
+            let scroll = self.page_scroll.clone();
             let entity = cx.entity();
+            // The controls of the check area. Where the keyboard focus is when the scroll lands
+            // decides who wins.
+            let check_area: Vec<FocusHandle> = {
+                let zones = self.zones.borrow();
+                ["check", "checks"]
+                    .into_iter()
+                    .filter_map(|name| zones.get(name).map(|zone| zone.handle.clone()))
+                    .collect()
+            };
             window.on_next_frame(move |window, cx| {
                 if !matches!(entity.read(cx).screen, Screen::Status(_)) {
                     return;
                 }
+                // `scroll_to` writes the offset one frame later. The offset of this frame is kept,
+                // and given back after that write when the user has moved the focus out of the check
+                // area by then: the focus scroll of that control wins over the deferred scroll.
+                let kept = std::rc::Rc::new(std::cell::Cell::new(None));
+                window.on_next_frame({
+                    let (kept, scroll) = (kept.clone(), scroll.clone());
+                    move |_, _| kept.set(Some(scroll.offset()))
+                });
                 anchor.scroll_to(window, cx);
+                window.on_next_frame(move |window, cx| {
+                    let left = window.focused(cx).is_some()
+                        && !check_area
+                            .iter()
+                            .any(|handle| handle.contains_focused(window, cx));
+                    if let (true, Some(offset)) = (left, kept.get()) {
+                        scroll.set_offset(offset);
+                    }
+                });
                 // The scroll moves no pixel until the page is drawn again.
                 let view = entity.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(view));
@@ -4732,6 +4759,85 @@ mod tests {
                 .expect("the row button is drawn")
         }
 
+        /// The screen lock item, drawn in the real window with the measured parts of the lock time.
+        #[cfg(debug_assertions)]
+        fn lock_window(
+            cx: &mut TestAppContext,
+            report: crate::Report,
+        ) -> (gpui::Entity<AppView>, &mut VisualTestContext) {
+            use runner::status_text::{LockBreakdown, LockFirst, LockOutcome, LockSource, LockWay};
+            let control = samples::manifest_control(
+                "screen_lock",
+                "{ integer = { min = 0, max = 1440 } }",
+                "{ max = 5 }",
+            )
+            .replace("screen_lock@1", "screen_lock@2");
+            let manifest =
+                open_pact_core::Manifest::parse(samples::manifest_text(&control).as_bytes())
+                    .expect("a fictional manifest");
+            cx.update(runner::desktop::init);
+            cx.add_window_view(|window, cx| {
+                let mut app = AppView::new(
+                    Screen::Status(std::sync::Arc::new(report)),
+                    Engine::start(&runner::words::EN).expect("the background runtime"),
+                    Runner::default(),
+                    crate::test_tool(),
+                    crate::test_tool(),
+                    window,
+                    cx,
+                );
+                app.lang = Lang::En;
+                app.manifest = Some(manifest);
+                app.lock.value = Some(LockBreakdown::from_outcomes(&[
+                    (LockSource::Battery, LockOutcome::Never),
+                    (
+                        LockSource::Adapter,
+                        LockOutcome::Locks(LockWay {
+                            first: LockFirst::Display,
+                            after_secs: 300,
+                            password_secs: 0,
+                        }),
+                    ),
+                ]));
+                app
+            })
+        }
+
+        /// The window draws the lock breakdown line of an item with a value, and the settings line
+        /// of an item with none. Each line is its own check: removing either one fails the test.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn the_window_draws_the_lock_lines_of_the_card(cx: &mut TestAppContext) {
+            let mut with_value = samples::report_screen_lock();
+            with_value
+                .last_claim
+                .as_mut()
+                .expect("claim")
+                .results
+                .insert(
+                    "screen_lock".into(),
+                    open_pact_core::ControlValue::Integer(10),
+                );
+            let (_view, cx) = lock_window(cx, with_value);
+            draw(cx);
+            assert!(
+                cx.debug_bounds("lock-sum-0").is_some(),
+                "the card draws the breakdown of the lock time"
+            );
+            assert!(cx.debug_bounds("lock-now-0").is_none());
+            let mut without = samples::report_screen_lock();
+            without.last_claim.as_mut().expect("claim").results.clear();
+            without.issues[0].message =
+                "Gateway at 2026-11-16T10:00:00Z: screen_lock missing, required on macos".into();
+            let (_view, cx) = lock_window(cx, without);
+            draw(cx);
+            assert!(
+                cx.debug_bounds("lock-now-0").is_some(),
+                "the card draws the settings line when the item has no value"
+            );
+            assert!(cx.debug_bounds("lock-sum-0").is_none());
+        }
+
         /// The answer of a check that reached the real handler of replies.
         fn answer(
             view: &gpui::Entity<AppView>,
@@ -4840,16 +4946,97 @@ mod tests {
             );
             answer(&view, cx, current_state_answer());
             // The first draw asks for the scroll; one frame later the page is asked to scroll, and
-            // the frame after that moves it and draws again.
+            // the frame after that moves it (four callbacks: keep, write, give back, redraw).
             draw(cx);
             cx.update(|window, cx| window.simulate_next_frame(cx));
             draw(cx);
-            cx.update(|window, cx| assert_eq!(window.simulate_next_frame(cx), 2));
+            cx.update(|window, cx| assert_eq!(window.simulate_next_frame(cx), 4));
             draw(cx);
             let button = cx.debug_bounds("check").expect("the button is drawn");
             let line = cx.debug_bounds("check-result").expect("the line is drawn");
             assert!(button.top() >= px(0.), "the button is in view: {button:?}");
             assert!(line.bottom() <= px(420.), "the line is in view: {line:?}");
+        }
+
+        /// The ring counts the items that wait for the company check from the same device as the
+        /// cards: a fresh local reading that meets the rule makes the item fixed in both.
+        #[gpui::test]
+        fn the_ring_count_follows_the_fresh_reading_like_the_card(cx: &mut TestAppContext) {
+            let only_password = || {
+                let mut status = samples::report_current_state();
+                status
+                    .issues
+                    .retain(|issue| issue.message.contains("password_min_length"));
+                status
+            };
+            let status2 = only_password();
+            let (view, cx) = window(cx, only_password());
+            view.update_in(cx, |view, _, _| {
+                view.last_check = None;
+                assert_eq!(view.fixed_items(&status2), 0);
+                view.policy_read_now = Some((10, time::OffsetDateTime::now_utc()));
+                assert_eq!(
+                    view.fixed_items(&status2),
+                    1,
+                    "the card shows the rule as fixed"
+                );
+            });
+        }
+
+        /// The deferred scroll after a check must not take a button that holds the keyboard focus
+        /// out of view: focus wins.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn the_deferred_scroll_leaves_a_focused_button_in_view(cx: &mut TestAppContext) {
+            let (view, cx) = window(cx, samples::report_current_state());
+            cx.simulate_resize(size(px(420.), px(420.)));
+            view.update_in(cx, |view, _, _| view.all_controls = true);
+            draw(cx);
+            // Many results, so the refresh button sits a page below the check area.
+            let mut check = samples::current_state_check();
+            let control = check.controls[0].clone();
+            for _ in 0..30 {
+                check.controls.push(control.clone());
+            }
+            answer(
+                &view,
+                cx,
+                Ok(Outcome::Check(check, samples::report_current_state())),
+            );
+            draw(cx);
+            // The first frame asks for the scroll.
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            // Before the scroll lands the user tabs to the refresh button, far below the check area.
+            let refresh = view.read_with(cx, |view, _| {
+                view.zones
+                    .borrow()
+                    .get("refresh")
+                    .expect("the refresh zone")
+                    .handle
+                    .clone()
+            });
+            cx.update(|window, cx| window.focus(&refresh, cx));
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            draw(cx);
+            let bounds = view.read_with(cx, |view, _| {
+                view.zones
+                    .borrow()
+                    .get("refresh")
+                    .expect("zone")
+                    .bounds
+                    .get()
+            });
+            cx.update(|window, cx| {
+                assert!(refresh.is_focused(window), "the focus stays");
+                let _ = cx;
+            });
+            assert!(
+                bounds.top() >= px(0.) && bounds.bottom() <= px(420.),
+                "the focused button is in view: {bounds:?}"
+            );
         }
 
         /// The page is shared by every screen: a scroll that waits for a frame is dropped when

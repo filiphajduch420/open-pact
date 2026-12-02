@@ -150,6 +150,17 @@ fn card_row(key: impl IntoElement, value: impl IntoElement, last: bool, narrow: 
 }
 
 impl AppView {
+    /// How many items wait only for the company check. The ring and the cards count from the same
+    /// device, with the app's fresh reading of the policy.
+    pub(super) fn fixed_items(&self, status: &Report) -> usize {
+        fixed_count(
+            self.lang.words(),
+            status,
+            self.clock.as_deref(),
+            &self.device(status),
+        )
+    }
+
     /// The content of the status screen of a device that has not been revoked, or the revoked
     /// notice with the removal button.
     pub(super) fn status_content(&mut self, status: &Arc<Report>, cx: &mut Context<Self>) -> Div {
@@ -180,15 +191,9 @@ impl AppView {
                     )
                 });
         }
-        let fixed = fixed_count(
-            w,
-            status,
-            self.last_check.as_ref(),
-            self.manifest.as_ref(),
-            self.clock.as_deref(),
-        );
-        let head = headline_fixed(status, w, fixed);
         let device = self.device(status);
+        let fixed = self.fixed_items(status);
+        let head = headline_fixed(status, w, fixed);
         let sent_at = status
             .last_claim
             .as_ref()
@@ -792,7 +797,7 @@ impl AppView {
                             w.issue.now_label,
                             rows.now_value.clone(),
                             if rows.fixed { pal().good } else { pal().bad },
-                            Some((w.issue.checked_at)(&rows.now_checked)),
+                            Some(rows.now_note.clone()),
                         ))
                         .child(column_of(
                             w.issue.required_label,
@@ -807,6 +812,7 @@ impl AppView {
                 .when_some(rows.lock_sum.clone(), |card, text| {
                     card.child(
                         div()
+                            .debug_selector(move || format!("lock-sum-{index}"))
                             .text_size(px(12.))
                             .text_color(rgb(pal().muted))
                             .child(text),
@@ -824,6 +830,7 @@ impl AppView {
                 .when_some(item.lock_now.clone(), |card, text| {
                     card.child(
                         div()
+                            .debug_selector(move || format!("lock-now-{index}"))
                             .text_size(px(12.))
                             .text_color(rgb(pal().muted))
                             .child(text),

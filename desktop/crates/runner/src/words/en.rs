@@ -412,6 +412,7 @@ pub const WORDS: Words = Words {
         now_label: "Now on this computer",
         required_label: "Required",
         checked_at: |when: &str| format!("checked {when}"),
+        read_now_note: "read now",
         fixes_wait: "Fixes wait for the company check",
         could_not_be_read: |name: &str| format!("The app could not check {name}"),
         finding: |name: &str, value: &str, required: &str| {

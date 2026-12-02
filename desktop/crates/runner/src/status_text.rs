@@ -18,14 +18,7 @@ pub fn headline(status: &Report, w: &Words) -> Headline {
 
 /// How many items of the status wait only for the company check: the device already meets the
 /// requirement that the item shows.
-pub fn fixed_count(
-    w: &Words,
-    status: &Report,
-    last_check: Option<&ClaimReport>,
-    manifest: Option<&Manifest>,
-    now: Option<&str>,
-) -> usize {
-    let device = Device::of(status, last_check, manifest);
+pub fn fixed_count(w: &Words, status: &Report, now: Option<&str>, device: &Device<'_>) -> usize {
     let sent_at = status
         .last_claim
         .as_ref()
@@ -34,7 +27,7 @@ pub fn fixed_count(
         .issues
         .iter()
         .filter(|issue| {
-            issue_view_local(w, issue, sent_at, now, &device)
+            issue_view_local(w, issue, sent_at, now, device)
                 .rows
                 .is_some_and(|rows| rows.fixed)
         })
@@ -211,6 +204,9 @@ pub struct DeviceRows {
     /// computer, the time it was checked, and the requirement.
     pub now_value: String,
     pub now_checked: String,
+    /// The small line under the value: "checked <time>", or "read now" for the app's own fresh
+    /// reading of the policy.
+    pub now_note: String,
     pub required_value: String,
     /// What the company said: "Company check: rejected <time>", or the grace that runs.
     pub company: Option<String>,
@@ -976,6 +972,11 @@ pub fn issue_view_on_device(
             lock_sum: device.lock_line(w, subject.id, Some(&local.value)),
             required: (words.required_row)(&required_value),
             now_value,
+            now_note: if local.read_now {
+                words.read_now_note.to_owned()
+            } else {
+                (words.checked_at)(&now_checked)
+            },
             now_checked,
             required_value,
             company,
@@ -2753,6 +2754,42 @@ mod tests {
     }
 
     #[test]
+    fn the_count_and_the_card_read_the_same_fresh_reading() {
+        let manifest = samples::manifest();
+        let mut status = samples::report_current_state();
+        status
+            .issues
+            .retain(|issue| issue.message.contains("password_min_length"));
+        let stale = Device::of(&status, None, Some(&manifest));
+        let fresh = Device {
+            read_now: Some((10, at("2026-12-01T00:00:00Z"))),
+            ..stale
+        };
+        assert_eq!(fixed_count(&EN, &status, None, &stale), 0);
+        assert_eq!(
+            fixed_count(&EN, &status, None, &fresh),
+            1,
+            "the card shows the rule as fixed, so the count includes it"
+        );
+        let rows = view_on(&EN, &status.issues[0], &fresh).rows.expect("rows");
+        assert!(rows.fixed);
+        assert_eq!(rows.now_note, "read now");
+        assert_eq!(
+            view_on(&CS, &status.issues[0], &fresh)
+                .rows
+                .expect("rows")
+                .now_note,
+            "přečteno teď"
+        );
+        let stale_rows = view_on(&EN, &status.issues[0], &stale).rows.expect("rows");
+        assert!(
+            stale_rows.now_note.starts_with("checked "),
+            "{}",
+            stale_rows.now_note
+        );
+    }
+
+    #[test]
     fn two_readings_in_one_second_are_ordered_by_their_fractions() {
         let check = check_of("2026-11-16T12:00:00.800Z", 4, false);
         let value = |read_at: &str| {
@@ -3370,10 +3407,7 @@ mod tests {
             let rows = view_on(&EN, &issue, &device).rows.expect("rows");
             assert!(!rows.fixed);
             assert_eq!(rows.required, "Required: >= 10");
-            assert_eq!(
-                fixed_count(&EN, status, Some(&check), Some(&manifest), None),
-                0
-            );
+            assert_eq!(fixed_count(&EN, status, None, &device), 0);
         }
         // A manifest the core cannot read is no manifest.
         assert_eq!(crate::rejection::held_manifest("not a manifest"), None);
@@ -3413,7 +3447,12 @@ mod tests {
         let check = samples::current_state_check();
         assert_eq!(status.issues.len(), 2);
         let manifest = samples::manifest();
-        let fixed = fixed_count(&EN, &status, Some(&check), Some(&manifest), None);
+        let fixed = fixed_count(
+            &EN,
+            &status,
+            None,
+            &Device::of(&status, Some(&check), Some(&manifest)),
+        );
         assert_eq!(fixed, 1, "the password item is fixed");
         assert_eq!(headline_fixed(&status, &EN, fixed).heading, "Fix 1 thing");
         assert_eq!(headline_fixed(&status, &CS, fixed).heading, "Opravte 1 věc");
@@ -3422,7 +3461,12 @@ mod tests {
         waiting
             .issues
             .retain(|issue| issue.message.contains("password_min_length"));
-        let fixed = fixed_count(&EN, &waiting, Some(&check), Some(&manifest), None);
+        let fixed = fixed_count(
+            &EN,
+            &waiting,
+            None,
+            &Device::of(&waiting, Some(&check), Some(&manifest)),
+        );
         let head = headline_fixed(&waiting, &EN, fixed);
         assert_eq!(head.heading, "Fixes wait for the company check");
         assert!(
@@ -3441,7 +3485,12 @@ mod tests {
         let status = samples::report_current_state();
         let check = samples::current_state_check();
         let manifest = samples::manifest();
-        let fixed = fixed_count(&EN, &status, Some(&check), Some(&manifest), None);
+        let fixed = fixed_count(
+            &EN,
+            &status,
+            None,
+            &Device::of(&status, Some(&check), Some(&manifest)),
+        );
         assert_eq!(fixed, 1);
         let one = headline_fixed(&status, &EN, fixed).detail;
         assert!(

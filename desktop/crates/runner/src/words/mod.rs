@@ -407,6 +407,8 @@ pub struct IssueWords {
     pub now_label: &'static str,
     pub required_label: &'static str,
     pub checked_at: fn(&str) -> String,
+    /// The note under a value that the app read itself just now, instead of the time of a check.
+    pub read_now_note: &'static str,
     /// The heading when every item waits only for the company check.
     pub fixes_wait: &'static str,
     pub could_not_be_read: fn(&str) -> String,
@@ -1297,6 +1299,10 @@ pub(crate) mod wording_checks {
             (EN.issue.now_read_here)("x"),
             (CS.issue.now_read_here)("x"),
             "IssueWords::now_read_here"
+        );
+        assert_ne!(
+            EN.issue.read_now_note, CS.issue.read_now_note,
+            "IssueWords::read_now_note"
         );
         assert_ne!(
             (EN.issue.checked_at)("x"),
