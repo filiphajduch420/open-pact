@@ -1630,7 +1630,11 @@ impl AppView {
                     )
                     .child(line(settings.namespace.clone(), pal().muted, 12.)),
             )
-            .child(
+            // The sidebar scrolls to the button too, so Tab never leaves it below the edge.
+            .child(runner::desktop::in_view(
+                &self.sidebar_zones,
+                &self.sidebar_scroll,
+                "reconnect",
                 Button::new("refresh")
                     .icon(gpui_kit_assets::IconName::RefreshCw)
                     .ghost()
@@ -1643,7 +1647,8 @@ impl AppView {
                     .on_click(
                         cx.listener(|this, _, window, cx| this.run(Operation::Refresh, window, cx)),
                     ),
-            )
+                cx,
+            ))
     }
 }
 
@@ -2335,10 +2340,19 @@ mod tests {
     /// whole sidebar the choice must lie in the view of the sidebar, so the sidebar scrolls to it.
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn tab_scrolls_the_sidebar_to_the_theme_choice_in_a_short_window(cx: &mut TestAppContext) {
+    fn tab_scrolls_the_sidebar_to_every_control_in_a_short_window(cx: &mut TestAppContext) {
         cx.update(runner::desktop::init);
-        let (view, cx) =
-            cx.add_window_view(|window, cx| AppView::new(Settings::default(), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = AppView::new(Settings::default(), window, cx);
+            // The reconnect button takes focus only while a cluster answered.
+            app.overview = Some(Overview {
+                gateway: serde_json::from_str(include_str!("../../../tests/fixtures/gateway.json"))
+                    .unwrap(),
+                devices: Vec::new(),
+                deployment: serde_json::json!({}),
+            });
+            app
+        });
         cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(200.)));
         let draw = |cx: &mut gpui::VisualTestContext| {
             for _ in 0..3 {
@@ -2362,23 +2376,33 @@ mod tests {
                 }
                 cx.run_until_parked();
             }
-            let (handle, at, sidebar) = view.read_with(cx, |view, _| {
-                let zones = view.sidebar_zones.borrow();
-                let zone = &zones["theme-choice"];
-                (
-                    zone.handle.clone(),
-                    zone.bounds.get(),
-                    view.sidebar_scroll.bounds(),
-                )
-            });
-            if cx.update(|window, cx| handle.contains_focused(window, cx)) {
-                seen.push(at.top() >= sidebar.top() && at.bottom() <= sidebar.bottom());
+            for name in ["theme-choice", "reconnect"] {
+                let (handle, at, sidebar) = view.read_with(cx, |view, _| {
+                    let zones = view.sidebar_zones.borrow();
+                    let zone = &zones[name];
+                    (
+                        zone.handle.clone(),
+                        zone.bounds.get(),
+                        view.sidebar_scroll.bounds(),
+                    )
+                });
+                if cx.update(|window, cx| handle.contains_focused(window, cx)) {
+                    seen.push((
+                        name,
+                        at.top() >= sidebar.top() && at.bottom() <= sidebar.bottom(),
+                    ));
+                }
             }
         }
-        assert!(!seen.is_empty(), "Tab reaches the theme choice");
+        for name in ["theme-choice", "reconnect"] {
+            assert!(
+                seen.iter().any(|(seen, _)| *seen == name),
+                "Tab reaches {name}"
+            );
+        }
         assert!(
-            seen.iter().all(|inside| *inside),
-            "the choice lies in the view of the sidebar"
+            seen.iter().all(|(_, inside)| *inside),
+            "every control lies in the view of the sidebar"
         );
     }
 

@@ -353,6 +353,39 @@ pub fn report_screen_lock() -> Report {
     report
 }
 
+/// The status of a lost response: the one item says the last result is unconfirmed, and no rule
+/// is counted as failing.
+pub fn report_lost_response() -> Report {
+    let mut report = report_cli_issues();
+    report.issues = report.issues.split_off(3);
+    if let Some(claim) = report.last_claim.as_mut() {
+        claim.response = "unknown".into();
+    }
+    report
+}
+
+/// The status after the refusal of `denied_check`: the saved last claim is that denial, so the
+/// headline and the rejection panel read one result.
+pub fn report_denied() -> Report {
+    let check = denied_check();
+    let mut report = report(Verdict::ActionNeeded, 2);
+    report.last_claim = Some(ClaimEvidence {
+        sent_at: Some(check.sent_at.clone()),
+        response_at: check.sent_at.clone(),
+        response: "denied".into(),
+        warnings: Vec::new(),
+        reasons: check.reasons.clone(),
+        manifest: None,
+        os: None,
+        results: check
+            .controls
+            .iter()
+            .map(|control| (control.id.clone(), control.value.clone()))
+            .collect(),
+    });
+    report
+}
+
 /// A later check of `report_current_state` that measured the password length only: it now meets
 /// the requirement, and the company has not seen it.
 pub fn current_state_check() -> ClaimReport {

@@ -28,12 +28,16 @@ fn item_icon(control: Option<&str>, action: Option<IssueAction>) -> IconName {
 
 /// The ring: one segment per judged rule, the items to fix last. An accepted check with no rule
 /// and nothing to fix is one ok segment, as its check mark says.
-fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool) -> Vec<u32> {
+fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool, all_good: bool) -> Vec<u32> {
     let fix_color = if bad { pal().bad } else { pal().warn };
     if idle {
         vec![pal().ring_track; total.max(1)]
     } else if total == 0 {
-        vec![if to_fix == 0 { pal().good } else { fix_color }]
+        vec![if to_fix == 0 && all_good {
+            pal().good
+        } else {
+            fix_color
+        }]
     } else {
         (0..total)
             .map(|index| {
@@ -44,6 +48,26 @@ fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool) -> Vec<u32> {
                 }
             })
             .collect()
+    }
+}
+
+/// What the middle of the ring shows. The check mark follows the headline: only the all-good state
+/// has it. A rule count of zero says nothing about a result that is unconfirmed, a warning or a
+/// rejection, so those states show a notice mark instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Centre {
+    Empty,
+    Check,
+    Notice,
+    Count,
+}
+
+fn centre_of(tone: Tone, to_fix: usize) -> Centre {
+    match (tone, to_fix) {
+        (Tone::Idle, _) => Centre::Empty,
+        (_, 1..) => Centre::Count,
+        (Tone::Good, 0) => Centre::Check,
+        _ => Centre::Notice,
     }
 }
 
@@ -196,41 +220,52 @@ impl AppView {
         let (total, to_fix) = ring_shape(rules, &shown, fixed, unmapped, refused);
         let bad = refused || head.tone == Tone::Bad;
         let fix_color = if bad { pal().bad } else { pal().warn };
-        let colors = ring_colors(head.tone == Tone::Idle, total, to_fix, bad);
-        let centre = if head.tone == Tone::Idle {
-            div().into_any_element()
-        } else if to_fix == 0 {
-            Icon::new(IconName::Check)
-                .w(px(28.))
-                .h(px(28.))
-                .text_color(rgb(pal().good))
-                .into_any_element()
-        } else {
-            let ink = rgb(if fix_color == pal().bad {
-                pal().bad_ink
+        let centre_kind = centre_of(head.tone, to_fix);
+        let colors = ring_colors(
+            head.tone == Tone::Idle,
+            total,
+            to_fix,
+            bad,
+            head.tone == Tone::Good,
+        );
+        let centre =
+            if centre_kind == Centre::Empty {
+                div().into_any_element()
+            } else if centre_kind == Centre::Check {
+                Icon::new(IconName::Check)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .text_color(rgb(pal().good))
+                    .into_any_element()
+            } else if centre_kind == Centre::Notice {
+                Icon::new(IconName::TriangleAlert)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .text_color(rgb(if bad { pal().bad } else { pal().warn_text }))
+                    .into_any_element()
             } else {
-                pal().warn_ink
-            });
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .text_color(ink)
-                .child(
-                    div()
-                        .text_size(px(22.))
-                        .line_height(px(22.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(to_fix.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .line_height(px(10.))
-                        .child(w.issue.ring_rules),
-                )
-                .into_any_element()
-        };
+                let ink = rgb(if fix_color == pal().bad {
+                    pal().bad_ink
+                } else {
+                    pal().warn_ink
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_color(ink)
+                    .child(
+                        div()
+                            .text_size(px(22.))
+                            .line_height(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(to_fix.to_string()),
+                    )
+                    .child(div().text_size(px(10.)).line_height(px(10.)).child(
+                        (w.issue.ring_rules)(i64::try_from(to_fix).unwrap_or(i64::MAX)),
+                    ))
+                    .into_any_element()
+            };
         let mut view = column().gap(px(10.)).child(
             card()
                 .flex_row()
@@ -810,10 +845,13 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     // Named imports: a glob would bring in the `#[gpui::test]` macro in place of `#[test]`.
-    use super::{is_unmapped_rejection, pal, ring_colors, ring_shape};
+    use super::{Centre, centre_of, is_unmapped_rejection, pal, ring_colors, ring_shape};
     use open_pact_client::status::{Issue, Urgency};
     use runner::lang::Lang;
+    #[cfg(feature = "snapshot")]
+    use runner::status_text::headline_fixed;
     use runner::status_text::{Device, IssueView, issue_view_local};
+    use runner::text::Tone;
 
     fn view(message: &str) -> IssueView {
         let issue = Issue {
@@ -845,7 +883,7 @@ mod tests {
         assert_eq!(ring_shape(5, &items, 1, 0, false), (5, 1));
         let (total, to_fix) = ring_shape(0, &items, 0, 0, false);
         assert_eq!(
-            ring_colors(false, total, to_fix, false),
+            ring_colors(false, total, to_fix, false, true),
             vec![pal().warn, pal().warn]
         );
     }
@@ -879,17 +917,64 @@ mod tests {
 
     #[test]
     fn an_accepted_check_with_no_rule_and_nothing_to_fix_is_one_ok_segment() {
-        assert_eq!(ring_colors(false, 0, 0, false), vec![pal().good]);
+        assert_eq!(ring_colors(false, 0, 0, false, true), vec![pal().good]);
+    }
+
+    #[test]
+    fn only_the_all_good_headline_shows_the_check_mark() {
+        assert_eq!(centre_of(Tone::Good, 0), Centre::Check);
+        assert_eq!(centre_of(Tone::Warn, 0), Centre::Notice);
+        assert_eq!(centre_of(Tone::Bad, 0), Centre::Notice);
+        assert_eq!(centre_of(Tone::Info, 0), Centre::Notice);
+        assert_eq!(centre_of(Tone::Warn, 2), Centre::Count);
+        assert_eq!(centre_of(Tone::Idle, 0), Centre::Empty);
+        // No rule fails, so the ring is not red or amber by count, and still no check mark.
+        assert_eq!(ring_colors(false, 0, 0, false, false), vec![pal().warn]);
+    }
+
+    #[test]
+    fn the_ring_caption_follows_the_count() {
+        let en = Lang::En.words().issue.ring_rules;
+        let cs = Lang::Cs.words().issue.ring_rules;
+        assert_eq!((en(1), en(2)), ("rule", "rules"));
+        assert_eq!(
+            [1, 2, 4, 5, 12, 22].map(cs),
+            [
+                "pravidlo", "pravidla", "pravidla", "pravidel", "pravidel", "pravidla"
+            ]
+        );
+    }
+
+    /// The lost-response status (crates/open-pact-client/tests/status/lost_response.txt): one
+    /// unconfirmed item, no rule counted, and the headline asks for action.
+    #[cfg(feature = "snapshot")]
+    #[test]
+    fn a_lost_response_shows_no_check_mark() {
+        let w = Lang::En.words();
+        let status = runner::samples::report_lost_response();
+        let shown: Vec<IssueView> = status
+            .issues
+            .iter()
+            .map(|issue| issue_view_local(w, issue, None, None, &Device::default()))
+            .collect();
+        let (total, to_fix) = ring_shape(0, &shown, 0, 0, false);
+        assert_eq!((total, to_fix), (0, 0));
+        let head = headline_fixed(&status, w, 0);
+        assert_ne!(head.tone, Tone::Good);
+        assert_ne!(centre_of(head.tone, to_fix), Centre::Check);
     }
 
     #[test]
     fn the_ring_keeps_one_segment_per_rule_with_the_items_to_fix_last() {
         assert_eq!(
-            ring_colors(false, 3, 1, false),
+            ring_colors(false, 3, 1, false, true),
             vec![pal().good, pal().good, pal().warn]
         );
-        assert_eq!(ring_colors(false, 2, 2, true), vec![pal().bad, pal().bad]);
-        assert_eq!(ring_colors(false, 0, 1, false), vec![pal().warn]);
-        assert_eq!(ring_colors(true, 0, 0, false), vec![pal().ring_track]);
+        assert_eq!(
+            ring_colors(false, 2, 2, true, true),
+            vec![pal().bad, pal().bad]
+        );
+        assert_eq!(ring_colors(false, 0, 1, false, true), vec![pal().warn]);
+        assert_eq!(ring_colors(true, 0, 0, false, true), vec![pal().ring_track]);
     }
 }

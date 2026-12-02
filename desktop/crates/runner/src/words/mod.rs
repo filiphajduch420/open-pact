@@ -368,7 +368,7 @@ pub struct IssueWords {
     pub fix_one: &'static str,
     pub fix_many: fn(i64) -> String,
     /// The caption under the number of the ring: what the number counts.
-    pub ring_rules: &'static str,
+    pub ring_rules: fn(i64) -> &'static str,
     pub fix_below: &'static str,
     pub fix_below_one: &'static str,
     pub fix_below_unfixed: &'static str,
