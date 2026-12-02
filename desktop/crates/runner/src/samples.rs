@@ -359,7 +359,7 @@ pub fn report_lost_response() -> Report {
     let mut report = report_cli_issues();
     report.issues = report.issues.split_off(3);
     if let Some(claim) = report.last_claim.as_mut() {
-        claim.response = "unknown".into();
+        claim.response = "unknown; response incomplete or unusable".into();
     }
     report
 }
@@ -369,6 +369,33 @@ pub fn report_lost_response() -> Report {
 pub fn report_denied() -> Report {
     let check = denied_check();
     let mut report = report(Verdict::ActionNeeded, 2);
+    let deadline = format!("The gateway denied that claim at {}.", check.sent_at);
+    report.issues = vec![
+        issue(
+            Urgency::Action,
+            &format!(
+                "Gateway at {}: antimalware_signature_age_days = 6, <= 3 required, grace 1d ended",
+                check.sent_at
+            ),
+            "Install security data updates in System Settings > General > Software Update > Automatic Updates.",
+            Some("open-pact-client check"),
+            &deadline,
+        ),
+        issue(
+            Urgency::Action,
+            &format!(
+                "Gateway at {}: password_min_length = 4, >= 10 required, grace 1d ended",
+                check.sent_at
+            ),
+            "Ask IT to push a password policy with a minimum length, then run the check again.",
+            Some("open-pact-client check"),
+            &deadline,
+        ),
+    ];
+    report.schedule.last_scheduled_claim = Some(ScheduledClaim {
+        answered_at: check.sent_at.clone(),
+        response: Some("denied".into()),
+    });
     report.last_claim = Some(ClaimEvidence {
         sent_at: Some(check.sent_at.clone()),
         response_at: check.sent_at.clone(),

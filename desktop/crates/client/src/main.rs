@@ -3346,6 +3346,9 @@ fn snapshots(output: PathBuf) {
                     if name.starts_with("client-b-fix") || name.starts_with("client-b-good") {
                         app.manifest = Some(samples::manifest_card());
                     }
+                    if name.starts_with("client-n-lost-response") {
+                        app.manifest = Some(samples::manifest());
+                    }
                     if name.starts_with("client-m-current-state") {
                         app.last_check = Some(samples::current_state_check());
                         app.manifest = Some(samples::manifest());

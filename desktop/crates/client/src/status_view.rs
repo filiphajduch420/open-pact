@@ -30,6 +30,8 @@ fn item_icon(control: Option<&str>, action: Option<IssueAction>) -> IconName {
 /// and nothing to fix is one ok segment, as its check mark says.
 fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool, all_good: bool) -> Vec<u32> {
     let fix_color = if bad { pal().bad } else { pal().warn };
+    // Green is the all-good headline's colour only: any other headline shows no green segment.
+    let pass_color = if all_good { pal().good } else { pal().warn };
     if idle {
         vec![pal().ring_track; total.max(1)]
     } else if total == 0 {
@@ -42,7 +44,7 @@ fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool, all_good: boo
         (0..total)
             .map(|index| {
                 if index < total - to_fix {
-                    pal().good
+                    pass_color
                 } else {
                     fix_color
                 }
@@ -962,6 +964,15 @@ mod tests {
         let head = headline_fixed(&status, w, 0);
         assert_ne!(head.tone, Tone::Good);
         assert_ne!(centre_of(head.tone, to_fix), Centre::Check);
+    }
+
+    #[test]
+    fn a_headline_that_is_not_all_good_never_shows_green() {
+        // The lost response of a manifest that requires the firewall: one rule, nothing to fix.
+        let colors = ring_colors(false, 1, 0, false, false);
+        assert_eq!(colors, vec![pal().warn]);
+        assert!(!ring_colors(false, 3, 0, false, false).contains(&pal().good));
+        assert!(!ring_colors(false, 3, 1, false, false).contains(&pal().good));
     }
 
     #[test]
