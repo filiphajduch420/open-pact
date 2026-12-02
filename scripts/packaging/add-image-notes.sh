@@ -18,12 +18,22 @@ set -euo pipefail
 attempts=${WAIT_ATTEMPTS:-180}
 pause=${WAIT_SECONDS:-20}
 
+# Bound one wait-loop call by the pause when GNU timeout exists (ubuntu-latest).
+# macOS has no timeout command, so the call runs unbounded there.
+gh_bounded() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$pause" gh "$@"
+  else
+    gh "$@"
+  fi
+}
+
 # A draft reads as untagged-<hash> until client-release.yml publishes it, so the
 # release counts as found only when it is published under $TAG.
 export TAG
 found=
 for ((attempt = 1; attempt <= attempts; attempt++)); do
-  published=$(gh release view "$TAG" --json isDraft,tagName \
+  published=$(gh_bounded release view "$TAG" --json isDraft,tagName \
     --jq 'select(.isDraft == false and .tagName == env.TAG)' 2>/dev/null || true)
   if [[ -n "$published" ]]; then
     found=1
@@ -45,9 +55,22 @@ release_id=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .id) || {
   exit 1
 }
 
+# Read the release by id once. The tag and the draft state can move after the
+# lookup, so they are checked before the body is used or sent.
+read_out=$(gh api "repos/$GH_REPO/releases/$release_id" \
+  --jq '"\(.tag_name) \(.draft)\n\(.body // "")"') || {
+  echo "::error::Could not read release $release_id." >&2
+  exit 1
+}
+state=$(printf '%s\n' "$read_out" | head -n 1)
+body=$(printf '%s\n' "$read_out" | tail -n +2)
+if [[ "$state" != "$TAG false" ]]; then
+  echo "::error::Release $release_id reads '$state' before the notes edit, not '$TAG false'. Check its tag in GitHub." >&2
+  exit 1
+fi
+
 gateway_ref="${GATEWAY_IMAGE}@${GATEWAY_DIGEST}"
 witness_ref="${WITNESS_IMAGE}@${WITNESS_DIGEST}"
-body=$(gh api "repos/$GH_REPO/releases/$release_id" --jq '.body // ""')
 if [[ "$body" == *"$gateway_ref"* && "$body" == *"$witness_ref"* ]]; then
   echo "The notes of $TAG already name both image digests."
   exit 0

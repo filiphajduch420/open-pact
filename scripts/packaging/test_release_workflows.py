@@ -313,6 +313,9 @@ if args[:1] == ["api"]:
                 state["tag_name"] = state["after_edit_tag"]
             save()
             sys.exit(0)
+        if state["tag_on_read"]:
+            state["tag_name"] = state["tag_on_read"]
+            save()
         emit({"id": state["id"], "tag_name": state["tag_name"], "draft": state["draft"], "body": state["body"]})
 sys.exit(99)
 '''.replace("__PYTHON__", sys.executable)
@@ -328,6 +331,7 @@ def release_state(**changes):
         "views": 0,
         "publish_after": None,
         "after_edit_tag": None,
+        "tag_on_read": None,
     }
     state.update(changes)
     return state
@@ -427,6 +431,25 @@ class NotesScriptTest(unittest.TestCase):
         self.assertEqual(len(self.views(calls)), 4)
         self.assertEqual(self.patches(calls), [])
         self.assertEqual(self.edits(calls), [])
+
+    def test_a_draft_that_carries_the_planned_tag_is_not_edited(self):
+        result, calls, state = self.run_script(release_state(draft=True, tag_name="v1.2.3"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("client-release.yml", result.stderr)
+        self.assertEqual(len(self.views(calls)), 3)
+        self.assertEqual(self.patches(calls), [])
+        self.assertEqual(state["body"], "")
+
+    def test_a_tag_that_moves_after_the_lookup_changes_nothing(self):
+        both = (
+            "Image digests\n- gateway: `example/gateway@sha256:" + "a" * 64 + "`\n"
+            "- witness: `example/witness@sha256:" + "b" * 64 + "`"
+        )
+        result, calls, state = self.run_script(release_state(body=both, tag_on_read="v1.2.4"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error::", result.stderr)
+        self.assertEqual(self.patches(calls), [])
+        self.assertEqual(state["body"], both)
 
 VERIFY_SCRIPT = ROOT / "scripts" / "verify-client-release.sh"
 MSI = "open-pact-client-x86_64-pc-windows-msvc.msi"
