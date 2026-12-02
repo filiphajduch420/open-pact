@@ -30,8 +30,12 @@ fn item_icon(control: Option<&str>, action: Option<IssueAction>) -> IconName {
 /// and nothing to fix is one ok segment, as its check mark says.
 fn ring_colors(idle: bool, total: usize, to_fix: usize, bad: bool, all_good: bool) -> Vec<u32> {
     let fix_color = if bad { pal().bad } else { pal().warn };
-    // Green is the all-good headline's colour only: any other headline shows no green segment.
-    let pass_color = if all_good { pal().good } else { pal().warn };
+    // With rules to fix the passing ones stay green; with nothing to fix, green belongs to the all-good headline only.
+    let pass_color = if all_good || to_fix > 0 {
+        pal().good
+    } else {
+        pal().warn
+    };
     if idle {
         vec![pal().ring_track; total.max(1)]
     } else if total == 0 {
@@ -972,7 +976,10 @@ mod tests {
         let colors = ring_colors(false, 1, 0, false, false);
         assert_eq!(colors, vec![pal().warn]);
         assert!(!ring_colors(false, 3, 0, false, false).contains(&pal().good));
-        assert!(!ring_colors(false, 3, 1, false, false).contains(&pal().good));
+        assert_eq!(
+            ring_colors(false, 3, 1, false, false),
+            vec![pal().good, pal().good, pal().warn]
+        );
     }
 
     #[test]
