@@ -793,12 +793,17 @@ impl AppView {
                         .items_end()
                         .gap_x(px(28.))
                         .gap_y(px(8.))
-                        .child(column_of(
-                            w.issue.now_label,
-                            rows.now_value.clone(),
-                            if rows.fixed { pal().good } else { pal().bad },
-                            Some(rows.now_note.clone()),
-                        ))
+                        .child({
+                            // The note under the value. The window test finds it by its text.
+                            let note = rows.now_note.clone();
+                            column_of(
+                                w.issue.now_label,
+                                rows.now_value.clone(),
+                                if rows.fixed { pal().good } else { pal().bad },
+                                Some(note.clone()),
+                            )
+                            .debug_selector(move || format!("now-note-{index}:{note}"))
+                        })
                         .child(column_of(
                             w.issue.required_label,
                             rows.required_value.clone(),

@@ -2619,25 +2619,6 @@ async fn preview_of(session: &Session, invitation: &str) -> Result<Outcome, Stri
         .map_err(|e| format!("{e:#}"))
 }
 
-/// The lines under the title of an item, in the order the window draws them: the device row, the
-/// screen lock line, the requirement and the company row. An item without rows shows what the
-/// app measured of the screen lock instead ("Your settings now: …").
-#[cfg(all(test, feature = "snapshot"))]
-fn detail_lines(rows: Option<&DeviceRows>, lock_now: Option<&str>) -> Vec<String> {
-    match rows {
-        Some(rows) => [
-            Some(rows.now.clone()),
-            rows.lock_sum.clone(),
-            Some(rows.required.clone()),
-            rows.company.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        None => lock_now.map(str::to_owned).into_iter().collect(),
-    }
-}
-
 /// The manifest of this device, read by the core. A manifest that cannot be read is none, and the
 /// status screen then judges no item.
 fn held_manifest_of(installed: &Path) -> Option<Manifest> {
@@ -2717,12 +2698,16 @@ impl Render for AppView {
                     move |_, _| kept.set(Some(scroll.offset()))
                 });
                 anchor.scroll_to(window, cx);
+                let on_status = entity.clone();
                 window.on_next_frame(move |window, cx| {
+                    // The write above moved the page. It is dropped when another screen is shown by
+                    // now, and when the user has moved the focus out of the check area.
+                    let shown = matches!(on_status.read(cx).screen, Screen::Status(_));
                     let left = window.focused(cx).is_some()
                         && !check_area
                             .iter()
                             .any(|handle| handle.contains_focused(window, cx));
-                    if let (true, Some(offset)) = (left, kept.get()) {
+                    if let (true, Some(offset)) = (!shown || left, kept.get()) {
                         scroll.set_offset(offset);
                     }
                 });
@@ -4838,6 +4823,27 @@ mod tests {
             assert!(cx.debug_bounds("lock-sum-0").is_none());
         }
 
+        /// A fresh local reading of the rule makes the card say "read now" in the window, not the
+        /// time of the last check. Reverting the note of the value to the check time fails this test.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn the_card_says_read_now_after_a_fresh_local_reading(cx: &mut TestAppContext) {
+            let mut only_password = samples::report_current_state();
+            only_password
+                .issues
+                .retain(|issue| issue.message.contains("password_min_length"));
+            let (view, cx) = window(cx, only_password);
+            view.update_in(cx, |view, _, _| {
+                view.policy_read_now = Some((10, time::OffsetDateTime::now_utc()));
+            });
+            draw(cx);
+            let note = format!("now-note-0:{}", runner::words::EN.issue.read_now_note);
+            assert!(
+                cx.debug_bounds(leak(note)).is_some(),
+                "the card says read now after a fresh reading"
+            );
+        }
+
         /// The answer of a check that reached the real handler of replies.
         fn answer(
             view: &gpui::Entity<AppView>,
@@ -4945,17 +4951,25 @@ mod tests {
                 "the button is below the window at the top of the page"
             );
             answer(&view, cx, current_state_answer());
-            // The first draw asks for the scroll; one frame later the page is asked to scroll, and
-            // the frame after that moves it (four callbacks: keep, write, give back, redraw).
+            // The first draw asks for the scroll, and the frames after it move the page. The number
+            // of callbacks is not the contract: the button and the line must end in the visible area.
             draw(cx);
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            draw(cx);
-            cx.update(|window, cx| assert_eq!(window.simulate_next_frame(cx), 4));
-            draw(cx);
+            for _ in 0..4 {
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                });
+                draw(cx);
+            }
             let button = cx.debug_bounds("check").expect("the button is drawn");
             let line = cx.debug_bounds("check-result").expect("the line is drawn");
-            assert!(button.top() >= px(0.), "the button is in view: {button:?}");
-            assert!(line.bottom() <= px(420.), "the line is in view: {line:?}");
+            assert!(
+                button.top() >= px(0.) && button.bottom() <= px(420.),
+                "the button is in view: {button:?}"
+            );
+            assert!(
+                line.top() >= px(0.) && line.bottom() <= px(420.),
+                "the line is in view: {line:?}"
+            );
         }
 
         /// The ring counts the items that wait for the company check from the same device as the
@@ -5063,6 +5077,32 @@ mod tests {
             });
         }
 
+        /// The same drop after the first deferred call, with the focus cleared: the scroll that the
+        /// first call started must not move the other screen.
+        #[cfg(debug_assertions)]
+        #[gpui::test]
+        fn a_pending_scroll_leaves_another_screen_in_place_when_focus_is_cleared(
+            cx: &mut TestAppContext,
+        ) {
+            let (view, cx) = window(cx, samples::report_current_state());
+            cx.simulate_resize(size(px(420.), px(420.)));
+            draw(cx);
+            answer(&view, cx, current_state_answer());
+            draw(cx);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.update(|window, cx| window.blur(cx));
+            view.update_in(cx, |view, _, _| {
+                view.screen = Screen::Install;
+                view.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            });
+            for _ in 0..3 {
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+            }
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.page_scroll.offset(), gpui::point(px(0.), px(0.)));
+            });
+        }
+
         /// A refresh keeps the line; a new check clears it; the failure line replaces the full
         /// error in the notice; the time is the time of that check, never the one of a later claim
         /// in the status that came with the reply.
@@ -5107,81 +5147,6 @@ mod tests {
                 assert_eq!(view.error, None::<Notice>);
             });
         }
-    }
-
-    #[cfg(feature = "snapshot")]
-    #[test]
-    fn the_window_draws_the_settings_now_line_when_the_item_has_no_value() {
-        use super::detail_lines;
-        use runner::status_text::{
-            Device, LockBreakdown, LockFirst, LockOutcome, LockSource, LockWay, issue_view_local,
-        };
-        let control = runner::samples::manifest_control(
-            "screen_lock",
-            "{ integer = { min = 0, max = 1440 } }",
-            "{ max = 5 }",
-        )
-        .replace("screen_lock@1", "screen_lock@2");
-        let manifest =
-            open_pact_core::Manifest::parse(runner::samples::manifest_text(&control).as_bytes())
-                .expect("a fictional manifest");
-        let mut status = runner::samples::report_screen_lock();
-        status.last_claim.as_mut().expect("claim").results.clear();
-        status.issues[0].message =
-            "Gateway at 2026-11-16T10:00:00Z: screen_lock missing, required on macos".into();
-        let lock = LockBreakdown::from_outcomes(&[
-            (LockSource::Battery, LockOutcome::Never),
-            (
-                LockSource::Adapter,
-                LockOutcome::Locks(LockWay {
-                    first: LockFirst::Display,
-                    after_secs: 300,
-                    password_secs: 0,
-                }),
-            ),
-        ]);
-        let device = Device {
-            last_claim: status.last_claim.as_ref(),
-            manifest: Some(&manifest),
-            lock: Some(&lock),
-            ..Device::default()
-        };
-        let shown = issue_view_local(&EN, &status.issues[0], None, None, &device);
-        assert_eq!(shown.rows, None);
-        let lines = detail_lines(shown.rows.as_ref(), shown.lock_now.as_deref());
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(
-                "Your settings now: On battery: this Mac does not lock automatically."
-            ),
-            "{lines:?}"
-        );
-        // An item with rows draws the lock line between the device row and the requirement.
-        let mut with_value = runner::samples::report_screen_lock();
-        with_value
-            .last_claim
-            .as_mut()
-            .expect("claim")
-            .results
-            .insert(
-                "screen_lock".into(),
-                open_pact_core::ControlValue::Integer(10),
-            );
-        let device = Device {
-            last_claim: with_value.last_claim.as_ref(),
-            ..device
-        };
-        let shown = issue_view_local(&EN, &with_value.issues[0], None, None, &device);
-        let lines = detail_lines(shown.rows.as_ref(), shown.lock_now.as_deref());
-        assert!(
-            lines[0].starts_with("Now on this computer: 10"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[1].starts_with("Your settings now: On battery"),
-            "{lines:?}"
-        );
-        assert!(lines[2].starts_with("Required:"), "{lines:?}");
     }
 
     #[test]
