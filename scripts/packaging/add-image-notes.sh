@@ -18,25 +18,36 @@ set -euo pipefail
 attempts=${WAIT_ATTEMPTS:-180}
 pause=${WAIT_SECONDS:-20}
 
+# A draft reads as untagged-<hash> until client-release.yml publishes it, so the
+# release counts as found only when it is published under $TAG.
+export TAG
 found=
 for ((attempt = 1; attempt <= attempts; attempt++)); do
-  if gh release view "$TAG" >/dev/null 2>&1; then
+  published=$(gh release view "$TAG" --json isDraft,tagName \
+    --jq 'select(.isDraft == false and .tagName == env.TAG)' 2>/dev/null || true)
+  if [[ -n "$published" ]]; then
     found=1
     break
   fi
   if ((attempt < attempts)); then
-    echo "No release for $TAG yet (attempt $attempt of $attempts). Waiting $pause s."
+    echo "No published release for $TAG yet (attempt $attempt of $attempts). Waiting $pause s."
     sleep "$pause"
   fi
 done
 if [[ -z "$found" ]]; then
-  echo "::error::No release for $TAG appeared after $attempts attempts. client-release.yml creates it; check that run." >&2
+  echo "::error::No published release for $TAG appeared after $attempts attempts. client-release.yml publishes it; check that run." >&2
   exit 1
 fi
 
+# Edit by release id. The tag lookup must not reach a draft, and only the body is sent.
+release_id=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .id) || {
+  echo "::error::Could not read the id of the published release $TAG." >&2
+  exit 1
+}
+
 gateway_ref="${GATEWAY_IMAGE}@${GATEWAY_DIGEST}"
 witness_ref="${WITNESS_IMAGE}@${WITNESS_DIGEST}"
-body=$(gh release view "$TAG" --json body --jq .body)
+body=$(gh api "repos/$GH_REPO/releases/$release_id" --jq '.body // ""')
 if [[ "$body" == *"$gateway_ref"* && "$body" == *"$witness_ref"* ]]; then
   echo "The notes of $TAG already name both image digests."
   exit 0
@@ -49,4 +60,11 @@ Verify with \`scripts/verify-release.sh $TAG $gateway_ref\` and \`scripts/verify
 if [[ -n "$body" ]]; then
   note="$body"$'\n\n'"$note"
 fi
-gh release edit "$TAG" --notes "$note"
+gh api -X PATCH "repos/$GH_REPO/releases/$release_id" -f body="$note" >/dev/null
+
+# The edit must leave the release on its tag and published.
+after=$(gh api "repos/$GH_REPO/releases/$release_id" --jq '"\(.tag_name) \(.draft)"')
+if [[ "$after" != "$TAG false" ]]; then
+  echo "::error::Release $release_id reads '$after' after the notes edit, not '$TAG false'. Check its tag in GitHub." >&2
+  exit 1
+fi

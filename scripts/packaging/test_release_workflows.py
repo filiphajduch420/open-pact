@@ -9,6 +9,7 @@ publishes the release. image.yml only adds its notes to that release.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
@@ -245,37 +246,105 @@ class SigningJobTest(unittest.TestCase):
         self.assertIn("contents: write", release)
 
 
-MOCK_GH = """#!/usr/bin/env bash
-set -euo pipefail
-echo "$*" >> "$MOCK_DIR/calls"
-[ "$1" = release ] || exit 90
-case "$2" in
-  view)
-    n=$(( $(cat "$MOCK_DIR/views" 2>/dev/null || echo 0) + 1 ))
-    echo "$n" > "$MOCK_DIR/views"
-    [ -n "${MOCK_APPEAR_AFTER:-}" ] && [ "$n" -gt "$MOCK_APPEAR_AFTER" ] || exit 1
-    if [ "${5:-}" = body ]; then cat "$MOCK_DIR/body" 2>/dev/null || true; fi
-    ;;
-  edit)
-    [ "$4" = --notes ] || exit 91
-    printf '%s' "$5" > "$MOCK_DIR/body"
-    ;;
-  *) exit 99 ;;
-esac
-"""
+DRAFT_TAG = "untagged-1391b6e7ae9f972f6de0"
+MOCK_GH = '''#!__PYTHON__
+import json
+import os
+import subprocess
+import sys
+
+mock = os.environ["MOCK_DIR"]
+state_path = os.path.join(mock, "release.json")
+args = sys.argv[1:]
+with open(os.path.join(mock, "calls"), "a") as log:
+    log.write(json.dumps(args) + chr(10))
+state = json.load(open(state_path))
+
+
+def save():
+    with open(state_path, "w") as f:
+        json.dump(state, f)
+
+
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def emit(data):
+    text = json.dumps(data)
+    jq = flag("--jq")
+    if jq:
+        text = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True, check=True).stdout
+    sys.stdout.write(text)
+    sys.exit(0)
+
+
+if args[:2] == ["release", "view"]:
+    state["views"] += 1
+    if state["publish_after"] is not None and state["views"] > state["publish_after"]:
+        state["draft"] = False
+        state["tag_name"] = os.environ["TAG"]
+    save()
+    if not state["exists"]:
+        sys.exit(1)
+    if "--json" in args:
+        emit({"isDraft": state["draft"], "tagName": state["tag_name"], "body": state["body"]})
+    sys.exit(0)
+if args[:2] == ["release", "edit"]:
+    state["body"] = flag("--notes")
+    save()
+    sys.exit(0)
+if args[:1] == ["api"]:
+    path = next(a for a in args[1:] if a.startswith("repos/"))
+    parts = path.split("/")
+    if parts[3:4] == ["releases"] and parts[4:5] == ["tags"]:
+        if not state["exists"] or state["draft"]:
+            sys.exit(1)
+        emit({"id": state["id"]})
+    if parts[3:4] == ["releases"] and len(parts) == 5:
+        if not state["exists"] or parts[4] != str(state["id"]):
+            sys.exit(1)
+        if flag("-X") == "PATCH":
+            fields = [args[i + 1] for i, a in enumerate(args) if a == "-f"]
+            if [f.split("=", 1)[0] for f in fields] != ["body"]:
+                sys.exit(92)
+            state["body"] = fields[0].split("=", 1)[1]
+            if state["after_edit_tag"]:
+                state["tag_name"] = state["after_edit_tag"]
+            save()
+            sys.exit(0)
+        emit({"id": state["id"], "tag_name": state["tag_name"], "draft": state["draft"], "body": state["body"]})
+sys.exit(99)
+'''.replace("__PYTHON__", sys.executable)
+
+
+def release_state(**changes):
+    state = {
+        "exists": True,
+        "draft": False,
+        "tag_name": "v1.2.3",
+        "body": "",
+        "id": 42,
+        "views": 0,
+        "publish_after": None,
+        "after_edit_tag": None,
+    }
+    state.update(changes)
+    return state
 
 
 class NotesScriptTest(unittest.TestCase):
-    def run_script(self, appear_after: str | None, body: str = "", attempts: str = "3"):
+    def run_script(self, release, attempts: str = "3"):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             gh = tmp_path / "gh"
             gh.write_text(MOCK_GH)
             gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
-            (tmp_path / "body").write_text(body)
+            (tmp_path / "release.json").write_text(json.dumps(release))
             env = {
                 "PATH": f"{tmp}:{os.environ['PATH']}",
                 "MOCK_DIR": tmp,
+                "GH_REPO": "example/open-pact",
                 "TAG": "v1.2.3",
                 "GATEWAY_IMAGE": "example/gateway",
                 "WITNESS_IMAGE": "example/witness",
@@ -284,42 +353,80 @@ class NotesScriptTest(unittest.TestCase):
                 "WAIT_ATTEMPTS": attempts,
                 "WAIT_SECONDS": "0",
             }
-            if appear_after is not None:
-                env["MOCK_APPEAR_AFTER"] = appear_after
             result = subprocess.run(["bash", str(NOTES_SCRIPT)], env=env, capture_output=True, text=True)
-            calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
-            return result, calls, (tmp_path / "body").read_text()
+            calls_file = tmp_path / "calls"
+            calls = [json.loads(line) for line in calls_file.read_text().splitlines()] if calls_file.exists() else []
+            state = json.loads((tmp_path / "release.json").read_text())
+            return result, calls, state
 
-    def test_it_waits_for_the_release_then_only_edits_the_notes(self):
-        result, calls, body = self.run_script(appear_after="2")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("example/gateway@sha256:" + "a" * 64, body)
-        self.assertIn("scripts/verify-release.sh --target witness v1.2.3", body)
-        self.assertEqual([c.split()[1] for c in calls if c.startswith("release")].count("edit"), 1)
-        for call in calls:
-            self.assertNotIn("create", call)
-            self.assertNotIn("--draft", call)
-            self.assertNotIn("--prerelease", call)
+    @staticmethod
+    def views(calls):
+        return [c for c in calls if c[:2] == ["release", "view"]]
 
-    def test_it_keeps_the_existing_notes_and_adds_the_digests_after_them(self):
-        result, _, body = self.run_script(appear_after="0", body="Existing note.")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(body.startswith("Existing note.\n\nImage digests"), body)
+    @staticmethod
+    def patches(calls):
+        return [c for c in calls if c[:1] == ["api"] and "PATCH" in c]
 
-    def test_a_second_run_does_not_repeat_the_digests(self):
-        _, _, first = self.run_script(appear_after="0")
-        result, calls, body = self.run_script(appear_after="0", body=first)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(body, first)
-        self.assertFalse([c for c in calls if " edit " in f" {c} "])
+    @staticmethod
+    def edits(calls):
+        return [c for c in calls if c[:2] == ["release", "edit"]]
 
-    def test_it_fails_clearly_and_creates_nothing_when_no_release_appears(self):
-        result, calls, _ = self.run_script(appear_after=None, attempts="4")
+    def test_a_draft_is_not_edited_and_the_wait_keeps_waiting(self):
+        result, calls, state = self.run_script(release_state(draft=True, tag_name=DRAFT_TAG))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("client-release.yml", result.stderr)
-        self.assertEqual(len(calls), 4)
-        self.assertFalse([c for c in calls if " edit " in f" {c} " or " create " in f" {c} "])
+        self.assertEqual(len(self.views(calls)), 3)
+        self.assertEqual(self.patches(calls), [])
+        self.assertEqual(self.edits(calls), [])
+        self.assertEqual(state["body"], "")
 
+    def test_it_waits_for_the_publish_then_changes_only_the_body(self):
+        result, calls, state = self.run_script(
+            release_state(draft=True, tag_name=DRAFT_TAG, publish_after=2), attempts="5"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("example/gateway@sha256:" + "a" * 64, state["body"])
+        self.assertIn("scripts/verify-release.sh --target witness v1.2.3", state["body"])
+        self.assertEqual(state["tag_name"], "v1.2.3")
+        self.assertFalse(state["draft"])
+        self.assertEqual(self.edits(calls), [])
+        patches = self.patches(calls)
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(len(patches[0]), 6)
+        self.assertEqual(patches[0][4], "-f")
+        self.assertTrue(patches[0][5].startswith("body="), patches[0][5])
+
+    def test_a_published_release_gets_only_the_body_changed(self):
+        result, calls, state = self.run_script(release_state(body="Existing note."))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(state["body"].startswith("Existing note.\n\nImage digests"), state["body"])
+        self.assertEqual(state["tag_name"], "v1.2.3")
+        self.assertFalse(state["draft"])
+        self.assertEqual(self.edits(calls), [])
+        patches = self.patches(calls)
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0][4], "-f")
+        self.assertTrue(patches[0][5].startswith("body="), patches[0][5])
+
+    def test_a_second_run_does_not_repeat_the_digests(self):
+        _, _, first = self.run_script(release_state())
+        result, calls, state = self.run_script(release_state(body=first["body"]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state["body"], first["body"])
+        self.assertEqual(self.patches(calls), [])
+
+    def test_it_fails_when_the_tag_moves_after_the_edit(self):
+        result, _, _ = self.run_script(release_state(after_edit_tag=DRAFT_TAG))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("::error::", result.stderr)
+
+    def test_it_fails_clearly_and_changes_nothing_when_no_release_appears(self):
+        result, calls, state = self.run_script(release_state(exists=False), attempts="4")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("client-release.yml", result.stderr)
+        self.assertEqual(len(self.views(calls)), 4)
+        self.assertEqual(self.patches(calls), [])
+        self.assertEqual(self.edits(calls), [])
 
 VERIFY_SCRIPT = ROOT / "scripts" / "verify-client-release.sh"
 MSI = "open-pact-client-x86_64-pc-windows-msvc.msi"
