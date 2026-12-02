@@ -5,9 +5,11 @@
 # publishes it.
 #
 # Needs GH_TOKEN, GH_REPO, TAG, GATEWAY_IMAGE, WITNESS_IMAGE, GATEWAY_DIGEST and
-# WITNESS_DIGEST. WAIT_ATTEMPTS (default 180) and WAIT_SECONDS (default 20) bound
-# the wait for the release to one hour: client-release.yml creates it only after
-# every build, which took 12 minutes before the desktop jobs existed.
+# WITNESS_DIGEST. The wait makes WAIT_ATTEMPTS lookups (default 180). On Linux each
+# lookup takes up to WAIT_SECONDS (default 20), and a WAIT_SECONDS pause follows
+# each one, so the wait can run about two hours. client-release.yml creates the
+# release only after every build, and the timeout-minutes of the image.yml job
+# (75) stops the wait first at the defaults.
 set -euo pipefail
 
 : "${TAG:?TAG is required}"
@@ -62,8 +64,14 @@ read_out=$(gh api "repos/$GH_REPO/releases/$release_id" \
   echo "::error::Could not read release $release_id." >&2
   exit 1
 }
-state=$(printf '%s\n' "$read_out" | head -n 1)
-body=$(printf '%s\n' "$read_out" | tail -n +2)
+# Split in Bash, not with a pipe: a pipe closed early can kill printf with SIGPIPE
+# on a long body, and pipefail then stops the script.
+state=${read_out%%$'\n'*}
+if [[ "$read_out" == *$'\n'* ]]; then
+  body=${read_out#*$'\n'}
+else
+  body=""
+fi
 if [[ "$state" != "$TAG false" ]]; then
   echo "::error::Release $release_id reads '$state' before the notes edit, not '$TAG false'. Check its tag in GitHub." >&2
   exit 1

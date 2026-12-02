@@ -451,6 +451,14 @@ class NotesScriptTest(unittest.TestCase):
         self.assertEqual(self.patches(calls), [])
         self.assertEqual(state["body"], both)
 
+    def test_a_long_release_body_gets_the_digests_on_every_run(self):
+        # The pipe bug showed only on some runs, so each run repeats the same long body.
+        for _ in range(5):
+            result, calls, state = self.run_script(release_state(body="a" * 120000))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("example/gateway@sha256:" + "a" * 64, state["body"])
+            self.assertEqual(len(self.patches(calls)), 1)
+
 VERIFY_SCRIPT = ROOT / "scripts" / "verify-client-release.sh"
 MSI = "open-pact-client-x86_64-pc-windows-msvc.msi"
 MAC_PACKAGES = ["open-pact-desktop-0.9.0-macos.pkg", "open-pact-desktop-admin-0.9.0-macos.pkg"]
