@@ -11,17 +11,18 @@
 //!    releases the secret only when the AIK with that exact name sits in the TPM that holds the EK.
 //! 4. TPM side: it creates a non-exportable ECDSA P-256 machine key with the parameters of
 //!    `windows_key.rs` and certifies it with the AIK through `NCryptCreateClaim`.
-//! 5. Verifier side: it checks the claim with the AIK public key: TPM-generated certify
-//!    structure, nonce, key name, key attributes, and the exported public key.
+//! 5. Verifier side: it checks the claim: nonce, key name, key attributes, the exported public
+//!    key, and which key the signature matches. Only a signature by the activated AIK makes the
+//!    certify structure TPM-generated for the verifier.
 //! 6. It deletes both keys, also after a failure.
 //!
-//! Run it from an elevated prompt on Windows with a TPM 2.0:
+//! Run it from an elevated PowerShell prompt on Windows with a TPM 2.0 (`--ek-ca` and
+//! `--ek-root` are optional):
 //!
 //! ```text
 //! $ek = (Get-TpmEndorsementKeyInfo).AdditionalCertificates[0]   # or ManufacturerCertificates[0]
 //! [IO.File]::WriteAllBytes("$PWD\ek.cer", $ek.RawData)
-//! cargo run -p open-pact-client --example windows_tpm_attestation -- \
-//!     --ek-cert ek.cer [--ek-ca intermediate.cer --ek-root root.cer]
+//! cargo run -p open-pact-client --example windows_tpm_attestation -- --ek-cert ek.cer --ek-ca intermediate.cer --ek-root root.cer
 //! cargo run -p open-pact-client --example windows_tpm_attestation -- --verify-dump DIR
 //! ```
 //!
@@ -31,10 +32,11 @@
 //! public inputs to `DIR`, and `--verify-dump DIR` checks them again without a TPM. It changes
 //! nothing in the client and sends nothing over the network.
 //!
-//! On the measured machine (Windows 11 build 26300, Intel PTT) steps 1 to 5 prove EK -> AIK, and the
-//! claim certifies the device key, but it is signed by another, per-claim restricted key, not by
-//! the AIK; `TPM2_Certify` through the provider's TBS context is not available. The example then
-//! exits with an error that says so. See docs/platform-support.md, "Measured TPM results".
+//! In the measured runs (Windows 11 build 26300, Intel PTT) steps 1 to 5 proved EK -> AIK. The claim
+//! named the device key, but its signature matched only a key carried in the claim, a different
+//! one in each run, not the AIK; `TPM2_Certify` through the provider's TBS context was not
+//! available. The example then exits with an error that says so. See docs/platform-support.md,
+//! "Measured TPM results".
 
 #[cfg(not(windows))]
 fn main() {
@@ -117,6 +119,43 @@ mod proto {
             }
             hr(status, &format!("NCryptDeleteKey {}", self.name))
         }
+    }
+
+    /// The keys that this run created. `delete_all` deletes them and fails when one delete fails;
+    /// `Drop` deletes whatever is left, so a panic does not leave a persisted key behind.
+    #[derive(Default)]
+    struct Keys(Vec<NKey>);
+    impl Keys {
+        fn delete_all(&mut self) -> Result<()> {
+            let mut failed = Vec::new();
+            for key in self.0.drain(..).rev() {
+                let name = key.name.clone();
+                match key.delete() {
+                    Ok(()) => report(&format!("[ok] deleted {name}")),
+                    Err(error) => {
+                        report(&format!("[!!] could not delete {name}: {error:#}"));
+                        failed.push(name);
+                    }
+                }
+            }
+            ensure!(
+                failed.is_empty(),
+                "keys left in the provider: {}",
+                failed.join(", ")
+            );
+            Ok(())
+        }
+    }
+    impl Drop for Keys {
+        fn drop(&mut self) {
+            let _ = self.delete_all();
+        }
+    }
+
+    /// Writes a line to stderr without panicking when stderr is closed.
+    fn report(line: &str) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{line}");
     }
 
     fn get_prop(handle: usize, name: PCWSTR, what: &str) -> Result<Vec<u8>> {
@@ -338,20 +377,27 @@ mod proto {
         result
     }
 
-    /// Modulus and exponent of a `BCRYPT_RSAKEY_BLOB` public blob.
+    /// Modulus and exponent (big-endian) of a `BCRYPT_RSAKEY_BLOB` public blob.
     fn rsa_blob_parts(blob: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
-        ensure!(blob.len() >= 24, "short RSA blob");
-        let field = |at: usize| u32::from_le_bytes(blob[at..at + 4].try_into().unwrap()) as usize;
         ensure!(
-            field(0) == BCRYPT_RSAPUBLIC_MAGIC as usize,
+            le32(blob, 0)? == BCRYPT_RSAPUBLIC_MAGIC as usize,
             "not an RSA public blob"
         );
-        let (exponent, modulus) = (field(8), field(12));
-        ensure!(blob.len() >= 24 + exponent + modulus, "short RSA blob");
-        Ok((
-            blob[24 + exponent..24 + exponent + modulus].to_vec(),
-            blob[24..24 + exponent].to_vec(),
-        ))
+        let (exponent_len, modulus_len) = (le32(blob, 8)?, le32(blob, 12)?);
+        let mut r = Reader::new(blob.get(24..).context("short RSA blob")?);
+        let exponent = r.take(exponent_len)?.to_vec();
+        let modulus = r.take(modulus_len)?.to_vec();
+        Ok((modulus, exponent))
+    }
+
+    /// An RSA public exponent as a number; a TPM writes 0 for the default 65537.
+    fn rsa_exponent(bytes: &[u8]) -> Result<u64> {
+        let bytes = trim(bytes);
+        ensure!(bytes.len() <= 8, "RSA exponent is too long");
+        let value = bytes
+            .iter()
+            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
+        Ok(if value == 0 { 65537 } else { value })
     }
 
     fn trim(bytes: &[u8]) -> &[u8] {
@@ -371,12 +417,12 @@ mod proto {
             Self { bytes, at: 0 }
         }
         fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-            ensure!(
-                self.at + len <= self.bytes.len(),
-                "TPM structure ends early"
-            );
-            let out = &self.bytes[self.at..self.at + len];
-            self.at += len;
+            let end = self.at.checked_add(len).context("TPM length overflows")?;
+            let out = self
+                .bytes
+                .get(self.at..end)
+                .context("TPM structure ends early")?;
+            self.at = end;
             Ok(out)
         }
         fn u8(&mut self) -> Result<u8> {
@@ -530,8 +576,7 @@ mod proto {
             };
             (r.tpm2b()?, vec![candidate])
         };
-        let exponent = if *exponent == 0 { 65537 } else { *exponent };
-        let exponent = exponent.to_be_bytes();
+        let exponent = rsa_exponent(&exponent.to_be_bytes())?.to_be_bytes();
         let key = ring::signature::RsaPublicKeyComponents {
             n: modulus.as_slice(),
             e: trim(&exponent),
@@ -594,26 +639,25 @@ mod proto {
             "NCryptOpenStorageProvider",
         )?;
         let provider = NHandle(provider);
-        let mut keys = Vec::new();
+        // Declared after the provider, so it drops first, also during a panic.
+        let mut keys = Keys::default();
         let result = attest(&provider, &args, &mut keys);
-        for key in keys.into_iter().rev() {
-            let name = key.name.clone();
-            match key.delete() {
-                Ok(()) => println!("[ok] deleted {name}"),
-                Err(error) => eprintln!("[!!] could not delete {name}: {error:#}"),
-            }
-        }
+        let cleanup = keys.delete_all();
         if let Err(error) = &result {
-            eprintln!("[!!] FAILED: {error:#}");
+            report(&format!("[!!] FAILED: {error:#}"));
         }
-        result
+        match (result, cleanup) {
+            (Err(error), Err(cleanup)) => Err(error.context(format!("{cleanup:#}"))),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        }
     }
 
     fn create_key(
         provider: &NHandle,
         algorithm: PCWSTR,
         role: &str,
-        keys: &mut Vec<NKey>,
+        keys: &mut Keys,
     ) -> Result<usize> {
         let name = format!("open-pact-attest-proto-{role}-{}", uuid::Uuid::new_v4());
         let mut raw = 0;
@@ -630,7 +674,7 @@ mod proto {
             },
             &format!("NCryptCreatePersistedKey {role}"),
         )?;
-        keys.push(NKey {
+        keys.0.push(NKey {
             name,
             handle: NHandle(raw),
             finalized: false,
@@ -638,15 +682,15 @@ mod proto {
         Ok(raw)
     }
 
-    fn finalize(key: usize, keys: &mut [NKey], what: &str) -> Result<()> {
+    fn finalize(key: usize, keys: &mut Keys, what: &str) -> Result<()> {
         hr(unsafe { NCryptFinalizeKey(key, NCRYPT_SILENT_FLAG) }, what)?;
-        if let Some(entry) = keys.iter_mut().find(|entry| entry.handle.0 == key) {
+        if let Some(entry) = keys.0.iter_mut().find(|entry| entry.handle.0 == key) {
             entry.finalized = true;
         }
         Ok(())
     }
 
-    fn attest(provider: &NHandle, args: &Args, keys: &mut Vec<NKey>) -> Result<()> {
+    fn attest(provider: &NHandle, args: &Args, keys: &mut Keys) -> Result<()> {
         let platform = get_prop(
             provider.0,
             NCRYPT_PCP_PLATFORM_TYPE_PROPERTY,
@@ -666,7 +710,7 @@ mod proto {
         // Verifier: EK public key, EK certificate, vendor chain.
         let started = Instant::now();
         let ek_blob = get_prop(provider.0, NCRYPT_PCP_EKPUB_PROPERTY, "PCP_EKPUB")?;
-        let (ek_modulus, _) = rsa_blob_parts(&ek_blob)?;
+        let (ek_modulus, ek_exponent) = rsa_blob_parts(&ek_blob)?;
         // PCP_EKCERT does not return a bare DER certificate on the measured build, so the EK
         // certificate comes from a file.
         let path = args.ek_cert.as_deref().context(
@@ -680,7 +724,8 @@ mod proto {
             bail!("the EK certificate does not hold an RSA key");
         };
         ensure!(
-            trim(cert_key.modulus) == trim(&ek_modulus),
+            trim(cert_key.modulus) == trim(&ek_modulus)
+                && rsa_exponent(cert_key.exponent)? == rsa_exponent(&ek_exponent)?,
             "EK certificate does not match PCP_EKPUB"
         );
         println!("     EK certificate issuer: {}", cert.issuer());
@@ -700,8 +745,14 @@ mod proto {
                 root_cert
                     .verify_signature(None)
                     .map_err(|error| anyhow::anyhow!("EK root self-signature: {error}"))?;
-                println!("     EK chain verifies to root {}", root_cert.subject());
-                println!("     root SHA-256 {}", hex::encode(sha256(&root)));
+                println!(
+                    "     EK chain signatures are valid up to the supplied root {} (no root trust or revocation check)",
+                    root_cert.subject()
+                );
+                println!(
+                    "     supplied root SHA-256 {}; compare it with a pinned value",
+                    hex::encode(sha256(&root))
+                );
             }
             _ => println!("     EK chain not checked: pass --ek-ca and --ek-root"),
         }
@@ -749,12 +800,14 @@ mod proto {
             "AIK attributes 0x{:08x} are not a restricted signing key",
             aik_public.attributes
         );
-        let (exported, _) = rsa_blob_parts(&export(aik, BCRYPT_RSAPUBLIC_BLOB, "export AIK")?)?;
-        let Unique::Rsa { modulus, .. } = &aik_public.unique else {
+        let (exported, exported_exponent) =
+            rsa_blob_parts(&export(aik, BCRYPT_RSAPUBLIC_BLOB, "export AIK")?)?;
+        let Unique::Rsa { modulus, exponent } = &aik_public.unique else {
             bail!("AIK is not RSA");
         };
         ensure!(
-            trim(modulus) == trim(&exported),
+            trim(modulus) == trim(&exported)
+                && rsa_exponent(&exponent.to_be_bytes())? == rsa_exponent(&exported_exponent)?,
             "AIK public area does not match its export"
         );
         let hash = verify_rsa(&aik_public, creation_attest, creation_signature)?;
@@ -911,14 +964,22 @@ mod proto {
         // Verifier: the claim, with the AIK public key only.
         let started = Instant::now();
         let result = verify_claim(&claim, &claim_nonce, aik_area, &device_blob)?;
-        step(
-            "8",
-            &format!(
-                "claim certifies the device key (TPM-generated, nonce, name, P-256 point, fixedTPM); signed by {}",
+        let claim_by_aik = matches!(result.signer, Signer::Aik(_));
+        if claim_by_aik {
+            step(
+                "8",
+                &format!(
+                    "claim verifies with {}: TPM-generated certify of the device key (nonce, name, P-256 point, attributes)",
+                    result.signer
+                ),
+                started,
+            );
+        } else {
+            println!(
+                "[--] 8 claim names the device key (nonce, name, P-256 point, attributes), but its signature matches {}; this proves nothing about TPM origin",
                 result.signer
-            ),
-            started,
-        );
+            );
+        }
 
         // Windows' own verifier, as a cross-check.
         let mut output = BCryptBufferDesc {
@@ -938,9 +999,10 @@ mod proto {
                 0,
             )
         };
-        println!("     NCryptVerifyClaim: HRESULT 0x{:08x}", status as u32);
-
-        let claim_by_aik = result.signer.starts_with("the AIK");
+        println!(
+            "     NCryptVerifyClaim with the AIK handle: HRESULT 0x{:08x}",
+            status as u32
+        );
 
         // TPM: TPM2_Certify of the device key by the activated AIK, as PCPTool does.
         let started = Instant::now();
@@ -989,7 +1051,7 @@ mod proto {
             Ok(())
         } else {
             bail!(
-                "AIK -> device key not proven: the claim is signed by a key outside the activated AIK, and TPM2_Certify through the provider failed"
+                "AIK -> device key not proven: the claim signature matches no key the verifier trusts, and TPM2_Certify through the provider failed"
             )
         }
     }
@@ -1104,7 +1166,13 @@ mod proto {
     }
 
     fn le32(bytes: &[u8], at: usize) -> Result<usize> {
-        Ok(u32::from_le_bytes(bytes.get(at..at + 4).context("short claim")?.try_into()?) as usize)
+        let end = at.checked_add(4).context("offset overflows")?;
+        Ok(u32::from_le_bytes(
+            bytes
+                .get(at..end)
+                .context("structure ends early")?
+                .try_into()?,
+        ) as usize)
     }
 
     /// The verifier side: checks a `NCRYPT_CLAIM_AUTHORITY_AND_SUBJECT` claim against the AIK
@@ -1113,16 +1181,36 @@ mod proto {
     /// client reports. It needs no TPM.
     ///
     /// On the measured Windows build the claim is a "KAST" container: magic, version, platform,
-    /// header size, then the sizes of three parts. Part 1 is the subject's creation binding
-    /// (TPM2B_PUBLIC, TPM2B_CREATION_DATA, TPM2B_ATTEST, TPMT_SIGNATURE by the subject key). Part 2
-    /// is a "KADS" key attestation (header, TPMS_ATTEST of TPM2_Certify by the AIK, signature,
-    /// PCP key blob). Part 3 is the subject's PCP key blob ("PCPM"). A bare "KADS" blob is also
-    /// accepted.
+    /// header size, then the sizes of three parts. Part 1 is the creation binding of a restricted
+    /// signing key (TPM2B_PUBLIC, TPM2B_CREATION_DATA, TPM2B_ATTEST, TPMT_SIGNATURE). Part 2 is a
+    /// "KADS" key attestation (header, TPMS_ATTEST of TPM2_Certify of the device key, signature,
+    /// PCP key blob). Part 3 is the PCP key blob ("PCPM") of the part 1 key. In the measured runs the
+    /// part 2 signature matched the part 1 key, not the AIK. A bare "KADS" blob is also accepted.
     struct ClaimResult {
         /// TPMT_PUBLIC of the certified device key.
         device_area: Vec<u8>,
-        /// Which key signed the certify: the AIK, or another restricted key in part 1.
-        signer: String,
+        signer: Signer,
+    }
+
+    /// Which key the claim signature matches.
+    enum Signer {
+        /// The activated AIK: the certify structure is TPM-generated, by the TPM that holds the EK.
+        Aik(&'static str),
+        /// Only the key carried in part 1 of the claim. The verifier has no reason to trust that
+        /// key, so this says nothing about TPM origin.
+        ClaimKey { name: Vec<u8>, restricted: bool },
+    }
+    impl std::fmt::Display for Signer {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Aik(hash) => write!(f, "the activated AIK (RSASSA {hash})"),
+                Self::ClaimKey { name, restricted } => write!(
+                    f,
+                    "only the ECC P-256 key in the claim (restricted={restricted}, name {}..., ECDSA SHA-1), not the AIK",
+                    hex::encode(&name[..8])
+                ),
+            }
+        }
     }
 
     /// ECDSA P-256 verification of an r||s signature over a SHA-1 digest, through BCrypt.
@@ -1239,11 +1327,12 @@ mod proto {
                 );
                 let header = le32(claim, 12)?;
                 let (first, second, third) = (le32(claim, 16)?, le32(claim, 20)?, le32(claim, 24)?);
-                ensure!(
-                    header + first + second + third == claim.len(),
-                    "claim sizes do not add up"
-                );
-                let mut r = Reader::new(&claim[header..]);
+                let total = header
+                    .checked_add(first)
+                    .and_then(|total| total.checked_add(second))
+                    .and_then(|total| total.checked_add(third));
+                ensure!(total == Some(claim.len()), "claim sizes do not add up");
+                let mut r = Reader::new(claim.get(header..).context("short claim")?);
                 let creation = r.take(first)?;
                 let kads = r.take(second)?;
                 (kads, Some(Reader::new(creation).tpm2b()?))
@@ -1267,11 +1356,8 @@ mod proto {
         let key_blob = r.take(blob_len)?;
         // PCP key blob: header size at 4, public size at 16, then TPM2B_PUBLIC.
         let (blob_header, public_len) = (le32(key_blob, 4)?, le32(key_blob, 16)?);
-        let mut r = Reader::new(
-            key_blob
-                .get(blob_header..blob_header + public_len)
-                .context("short key blob")?,
-        );
+        let mut r = Reader::new(key_blob.get(blob_header..).context("short key blob")?);
+        let mut r = Reader::new(r.take(public_len)?);
         let area = r.tpm2b()?;
         let device_public = check_device(area, device_blob)?;
         let certify = parse_attest(key_attest)?;
@@ -1285,22 +1371,21 @@ mod proto {
             "claim certifies another key"
         );
         let signer = if let Ok(hash) = verify_rsa(&aik_public, key_attest, signature) {
-            format!("the AIK (RSASSA {hash})")
+            Signer::Aik(hash)
         } else if let Some(other) = creation_public {
-            // Part 1 holds another key: is the certify signed by it?
+            // Part 1 holds another key: does the signature match it?
             let other = parse_public(other)?;
             let Unique::Ecc { x, y, .. } = &other.unique else {
-                bail!("claim signature verifies with no known key");
+                bail!("claim signature matches no known key");
             };
             ensure!(
                 verify_ecdsa_sha1(x, y, key_attest, signature)?,
-                "claim signature verifies with no known key"
+                "claim signature matches no known key"
             );
-            format!(
-                "NOT the AIK: another restricted={} ECC P-256 key, name {}..., ECDSA SHA-1",
-                other.attributes & RESTRICTED != 0,
-                hex::encode(&other.name[..8])
-            )
+            Signer::ClaimKey {
+                name: other.name.clone(),
+                restricted: other.attributes & RESTRICTED != 0,
+            }
         } else {
             bail!("claim signature does not verify with the AIK");
         };
@@ -1323,19 +1408,52 @@ mod proto {
             &aik_area,
             &device_blob,
         )?;
-        println!(
-            "[ok] stored claim: device key, nonce and name check out; signed by {}",
-            claim.signer
-        );
-        if let (Ok(attest), Ok(signature), Ok(nonce)) = (
-            read("certify-attest.bin"),
-            read("certify-signature.bin"),
-            read("certify-nonce.bin"),
-        ) {
-            let device = check_device(&claim.device_area, &device_blob)?;
-            let hash = verify_certify(&aik_area, &attest, &signature, &nonce, &device)?;
-            println!("[ok] stored TPM2_Certify verifies with the AIK (RSASSA {hash})");
+        match &claim.signer {
+            Signer::Aik(_) => println!(
+                "[ok] stored claim verifies with {}: TPM-generated certify of the device key",
+                claim.signer
+            ),
+            Signer::ClaimKey { .. } => println!(
+                "[--] stored claim names the device key (nonce, name, P-256 point, attributes), but its signature matches {}",
+                claim.signer
+            ),
         }
+        // The three certify files are one group: all of them, or none.
+        let certify = [
+            "certify-attest.bin",
+            "certify-signature.bin",
+            "certify-nonce.bin",
+        ];
+        let present = certify
+            .iter()
+            .filter(|name| dir.join(name).exists())
+            .count();
+        let certified = match present {
+            0 => {
+                println!("[--] no stored TPM2_Certify");
+                false
+            }
+            3 => {
+                let device = check_device(&claim.device_area, &device_blob)?;
+                let hash = verify_certify(
+                    &aik_area,
+                    &read(certify[0])?,
+                    &read(certify[1])?,
+                    &read(certify[2])?,
+                    &device,
+                )?;
+                println!("[ok] stored TPM2_Certify verifies with the AIK (RSASSA {hash})");
+                true
+            }
+            _ => bail!(
+                "partial TPM2_Certify group: {present} of {}",
+                certify.join(", ")
+            ),
+        };
+        ensure!(
+            matches!(claim.signer, Signer::Aik(_)) || certified,
+            "AIK -> device key not proven by the stored files"
+        );
         Ok(())
     }
 }

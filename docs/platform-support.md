@@ -67,36 +67,39 @@ TPM claims request `L1`, like Secure Enclave claims. The gateway still records v
 because a key-protection label does not prove hardware attestation.
 Hosted Windows CI checks CNG key operations with the Microsoft Software Key Storage Provider,
 including private-export refusal. Its cross-token fixture failed during standard-user key
-creation, so standard-user and SYSTEM signing remain unverified. On a real TPM,
-`windows_tpm_roundtrip` fails; see [Measured TPM results](#measured-tpm-results).
+creation, so standard-user and SYSTEM signing remain unverified. In one run on a real TPM,
+`windows_tpm_roundtrip` failed; see [Measured TPM results](#measured-tpm-results).
 
 ### Measured TPM results
 
-One run on 2 December 2026, from an elevated prompt, on a Windows 11 laptop (build 26300) that is
+Measured on 2 December 2026, from an elevated prompt, on a Windows 11 laptop (build 26300) that is
 joined to Entra ID and managed by Intune, with an Intel PTT firmware TPM 2.0 (revision 1.38).
-`tpmtool getdeviceinformation` reports the TPM ready and capable for attestation, and the EK
-certificate is present. The raw traces and logs stay with the person who ran them.
+`tpmtool getdeviceinformation` reported the TPM ready and capable for attestation, and the EK
+certificate was present. Each item below says how often it was observed. The raw traces and logs
+stay with the person who ran them.
 
 #### Why Windows has no Microsoft AIK certificate
 
-- `HKLM\SYSTEM\CurrentControlSet\Services\TPM\WMI` holds `AIKEnrollmentErrorCode = 0x80072EE7`
+- `HKLM\SYSTEM\CurrentControlSet\Services\TPM\WMI` held `AIKEnrollmentErrorCode = 0x80072EE7`
   (WinHTTP: the name was not resolved). The key was last written 21 seconds after a restart by
-  Windows Update. At that time the NetworkProfile log shows only an unidentified network with no
+  Windows Update. At that time the NetworkProfile log showed only an unidentified network with no
   internet connection.
-- `\Microsoft\Windows\CertificateServicesClient\AikCertEnrollTask`, run again, opens its existing
-  `AIK-<guid>` key in the Platform Crypto Provider (HRESULT 0), reads its properties, and ends after
-  about 35 ms with result 0. It sends no DNS query and no request, so the error code stays.
-- `certreq -enrollaik -machine` ends with `0x80070490` (`ERROR_NOT_FOUND`) after 40 to 52 seconds.
-  Its process makes no Platform Crypto Provider call and no DNS query.
-- Windows builds the service name from the EK certificate:
-  `INTC-KeyId-<authority key ID of the EK certificate>.microsoftaik.azure.net`. Today it resolves
-  through the system DNS server and through `1.1.1.1` to the same Azure front end, and
-  `GET /templates/Aik/scep?operation=GetCACaps` returns HTTP 200 with `IdentityKeyAttestation`. An
-  unknown name under the same domain also resolves and returns HTTP 404.
+- `\Microsoft\Windows\CertificateServicesClient\AikCertEnrollTask`, started once by hand, opened its
+  existing `AIK-<guid>` key in the Platform Crypto Provider (HRESULT 0), read its properties, and
+  ended after about 35 ms with result 0. The trace shows no DNS query and no request from it, and
+  the error code did not change.
+- `certreq -enrollaik -machine`, run twice, ended with `0x80070490` (`ERROR_NOT_FOUND`) after 52 and
+  41 seconds. In the traced run its process made no Platform Crypto Provider call and no DNS query.
+- The service name for this EK, `INTC-KeyId-<authority key ID of the EK certificate>.microsoftaik.azure.net`,
+  resolved on that day through the system DNS server and through `1.1.1.1` to the same Azure front
+  end, and `GET /templates/Aik/scep?operation=GetCACaps` returned HTTP 200 with
+  `IdentityKeyAttestation`. An unknown name under the same domain also resolved and returned HTTP
+  404. The run did not see Windows query this name.
 
-So one name lookup failed early after a restart, before the network was up, and Windows does not
-retry it: the AIK key exists, and the task does not enrol again. The DNS answer at that time is
-not recorded, because the DNS client log was off.
+The record fits one failed lookup early after the restart, before the network was up. In this run
+neither the task nor `certreq` contacted the service again. Whether Windows retries at another time
+was not observed. The DNS answer at the time of the failure is not recorded, because the DNS client
+log was off.
 
 Commands: `wevtutil sl Microsoft-Windows-CAPI2/Operational /e:true` and the same for
 `Microsoft-Windows-DNS-Client/Operational`; `netsh trace start scenario=InternetClient_dbg
@@ -120,51 +123,55 @@ verifier must pin the vendor root itself, and it cannot check EK revocation for 
 #### Attestation without Microsoft's AIK service
 
 [`windows_tpm_attestation`](../crates/open-pact-client/examples/windows_tpm_attestation.rs) plays
-the TPM side and the verifier side on one machine, without the network, and deletes its keys:
+the TPM side and the verifier side on one machine, without the network, and deletes its keys, also
+after a panic. Run it in an elevated PowerShell:
 
 ```text
 $ek = (Get-TpmEndorsementKeyInfo).AdditionalCertificates[0]   # or ManufacturerCertificates[0]
 [IO.File]::WriteAllBytes("$PWD\ek.cer", $ek.RawData)
-cargo run -p open-pact-client --example windows_tpm_attestation -- \
-    --ek-cert ek.cer --ek-ca intermediate.cer --ek-root root.cer
+cargo run -p open-pact-client --example windows_tpm_attestation -- --ek-cert ek.cer --ek-ca intermediate.cer --ek-root root.cer
 ```
 
-`intermediate.cer` and `root.cer` are the two AIA downloads above. With
-`OPEN_PACT_ATTEST_DUMP=<dir>` the example also writes the claim and its public inputs, and
-`--verify-dump <dir>` checks them again without a TPM. It exits with an error when it cannot prove
-AIK to device key, which is the measured result.
+`intermediate.cer` and `root.cer` are the two AIA downloads above; the example checks the
+signatures up to the supplied root, not root trust or revocation. With `OPEN_PACT_ATTEST_DUMP=<dir>`
+the example also writes the claim and its public inputs, and `--verify-dump <dir>` checks them again
+without a TPM. It exits with an error when it cannot prove AIK to device key, or when it cannot
+delete a key it created.
 
 | Step | Result |
 | --- | --- |
-| EK public key (`PCP_EKPUB`) against the EK certificate and the Intel chain | Matches; chain verifies. `PCP_EKCERT` does not return a bare DER certificate, so the example reads the certificate from a file. |
-| AIK: `PCP_KEY_USAGE_POLICY = NCRYPT_PCP_IDENTITY_KEY`, then a 20-byte `PCP_TPM12_IDBINDING` nonce, then finalize | Works, 2 to 11 s in five runs. The nonce set before the usage policy fails with `TPM_E_KEY_ALREADY_FINALIZED` (`0x80290414`). |
-| AIK binding: restricted signing key, creation certification, nonce | Verifies; RSASSA with SHA-1. |
-| MakeCredential on the verifier side for the AIK name under the RSA EK, then `PCP_TPM12_IDACTIVATION` | The TPM releases the secret: the AIK sits in the TPM that holds the EK. |
-| Device key with the parameters of `windows_key.rs` | Created. |
-| `NCryptCreateClaim(NCRYPT_CLAIM_AUTHORITY_AND_SUBJECT)` with the AIK | Returns a 1,703-byte claim; `NCryptVerifyClaim` returns 0. The claim does not bind the device key to the AIK, see below. |
-| `TPM2_Certify` by the AIK through the provider's TBS context, as PCPTool does | Not possible: `PCP_PROVIDERMHANDLE` on the provider returns `NTE_NOT_SUPPORTED` (`0x80090029`); the context from the AIK handle gives `TBS_E_INVALID_CONTEXT` (`0x80284004`) in `Tbsip_Submit_Command`. |
+| EK public key (`PCP_EKPUB`) against the EK certificate and the Intel chain | The modulus matched and the chain signatures verified in every run; the last run also compared the exponent. `PCP_EKCERT` did not return a bare DER certificate in the one run that read it, so the example reads the certificate from a file. |
+| AIK: `PCP_KEY_USAGE_POLICY = NCRYPT_PCP_IDENTITY_KEY`, then a 20-byte `PCP_TPM12_IDBINDING` nonce, then finalize | Worked in six runs, 2 to 11 s. Setting the nonce before the usage policy failed in two runs with `TPM_E_KEY_ALREADY_FINALIZED` (`0x80290414`). |
+| AIK binding: restricted signing key, creation certification, nonce | Verified in every run; RSASSA with SHA-1. |
+| MakeCredential on the verifier side for the AIK name under the RSA EK, then `PCP_TPM12_IDACTIVATION` | The TPM released the secret in every run: the AIK sat in the TPM that holds the EK. |
+| Device key with the parameters of `windows_key.rs` | Created in every run. |
+| `NCryptCreateClaim(NCRYPT_CLAIM_AUTHORITY_AND_SUBJECT)` with the AIK | Returned a 1,703-byte claim in five runs. `NCryptVerifyClaim`, called with the AIK handle in three of them, returned 0. The claim does not bind the device key to the AIK, see below. |
+| `TPM2_Certify` by the AIK through the provider's TBS context, as PCPTool does | Failed in three runs: `PCP_PROVIDERMHANDLE` on the provider returned `NTE_NOT_SUPPORTED` (`0x80090029`); the context from the AIK handle gave `TBS_E_INVALID_CONTEXT` (`0x80284004`) in `Tbsip_Submit_Command` in the two runs that tried it. |
 
-On this build the claim is a `KAST` container: magic, version 1, platform 2, header size, and the
-sizes of three parts. Part 1 is the creation binding of a restricted ECC P-256 signing key. Part 2 is
-a `KADS` key attestation: a TPM-generated `TPM2_Certify` of the device key with the caller's nonce,
-signed with ECDSA and SHA-1 by that restricted key. Part 3 is the PCP key blob of that key. The
-restricted key is a new key in each run. Its creation is certified only by itself, without a nonce.
-The activated AIK signs nothing in the claim. `NCryptVerifyClaim` accepts the claim because it has
-the AIK handle, but a remote verifier with only the AIK public key cannot link the claim to the AIK.
-The example therefore proves EK to AIK, and it proves that the claim certifies a fixedTPM,
-non-exportable P-256 key with the reported public key. It does not prove AIK to device key. The run
-stopped after these two ways. An ECC identity key and a TSS stack outside the provider, such as
-TSS.MSR, are untested.
+In these runs the claim was a `KAST` container: magic, version 1, platform 2, header size, and the
+sizes of three parts. Part 1 is the creation binding of a restricted ECC P-256 signing key, signed
+by that key itself, without a nonce. Part 2 is a `KADS` key attestation: a `TPM2_Certify` structure
+that names the device key and carries the caller's nonce. Its signature matched the part 1 key
+(ECDSA, SHA-1), and that key was a different key in each of the four runs that checked it. Part 3 is the PCP key
+blob of the part 1 key. No part of the claim verified with the activated AIK.
+
+A remote verifier that holds only the AIK public key can check that the claim names the reported
+device key with fixedTPM and no export. It cannot trust the signature, because the key that made it
+comes from the claim itself, so the claim says nothing about TPM origin. Why `NCryptVerifyClaim`
+returned 0 is not known. The example therefore proves EK to AIK, and it does not prove AIK to
+device key. The measurement stopped after these two ways. An ECC identity key and a TSS stack
+outside the provider, such as TSS.MSR, are untested.
 
 #### `windows_tpm_roundtrip`
 
-`cargo test -p open-pact-client windows_tpm_roundtrip -- --ignored`, elevated, fails. The test's
-second `create_with_provider` finds the marker, so it deletes its new key, and
-`NCryptDeleteKey(key, NCRYPT_SILENT_FLAG)` returns `NTE_BAD_FLAGS` (`0x80090009`). Both test keys stay
-in the provider. The same call with flags 0 deletes them, and opening them afterwards returns
-`NTE_BAD_KEYSET`. `delete_with_provider` makes the same call, so `delete-device-key` on a TPM is
-expected to fail the same way; that command was not run. Hosted CI passes because the Software Key
-Storage Provider accepts the flag.
+`cargo test -p open-pact-client windows_tpm_roundtrip -- --ignored`, run once elevated, failed. The
+test's second `create_with_provider` found the marker and deleted its new key, and
+`NCryptDeleteKey(key, NCRYPT_SILENT_FLAG)` returned `NTE_BAD_FLAGS` (`0x80090009`). Both test keys
+stayed in the provider. Deleting them by name, `NCRYPT_SILENT_FLAG` again returned `NTE_BAD_FLAGS`
+for each of the three keys left by the test and the example, flags 0 deleted them, and opening
+them afterwards returned `NTE_BAD_KEYSET`. `delete_with_provider` makes the same call, so
+`delete-device-key` on a TPM may fail the same way; that command was not run. Hosted CI runs this
+code with the Software Key Storage Provider and passes.
 
 ## Schedule support
 
