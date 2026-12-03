@@ -29,12 +29,14 @@
 //! `--ek-ca` and `--ek-root` add a signature check of the vendor chain (download them from the AIA
 //! URLs of the EK certificate); the example prints the SHA-256 of the root so that the reader can
 //! compare it with a pinned value. With `OPEN_PACT_ATTEST_DUMP=DIR`, it writes the claim and its
-//! public inputs to `DIR`, which must be empty or missing. `--verify-dump DIR` checks them again
-//! without a TPM. It changes nothing in the client and sends nothing over the network.
+//! public inputs to `DIR`. The run creates `DIR`, so `DIR` must not exist yet, and two runs cannot
+//! share one directory. `--verify-dump DIR` checks them again without a TPM. It changes nothing in
+//! the client and sends nothing over the network.
 //!
-//! In the measured runs (Windows 11 build 26300, Intel PTT) steps 1 to 5 proved EK -> AIK. The run
-//! then passed the AIK handle to `NCryptCreateClaim`. In the four runs that checked it, the claim's
-//! signature matched a key carried in the claim, not the AIK, and that key differed between runs.
+//! In the measured runs (Windows 11 build 26300, Intel PTT) steps 1 to 3 proved EK -> AIK: the TPM
+//! released the MakeCredential secret only to the AIK. Step 4 then passed the AIK handle to
+//! `NCryptCreateClaim`. Of the five claims, four had their signature checked: in each, it matched
+//! a key carried in the claim, not the AIK, and that key differed between runs.
 //! `TPM2_Certify` through the provider's TBS context was not available. The example then exits with
 //! an error that says so. See docs/platform-support.md, "Measured TPM results".
 
@@ -113,8 +115,12 @@ mod proto {
     }
     impl NKey {
         fn delete(self) -> Result<Removal> {
-            // A key that was never finalized was never stored; freeing the handle drops it.
+            // A key that was never finalized was never stored; only its handle is freed.
             if !self.finalized {
+                let status = unsafe { NCryptFreeObject(self.handle.0) };
+                // NCryptFreeObject releases the handle, so NHandle::drop must not free it again.
+                std::mem::forget(self.handle);
+                hr(status, &format!("NCryptFreeObject {}", self.name))?;
                 return Ok(Removal::HandleFreed);
             }
             // The Platform Crypto Provider rejects NCRYPT_SILENT_FLAG here with NTE_BAD_FLAGS
@@ -151,7 +157,7 @@ mod proto {
             }
             ensure!(
                 failed.is_empty(),
-                "keys left in the provider: {}",
+                "cleanup failed for {}; a stored key may remain in the provider",
                 failed.join(", ")
             );
             Ok(())
@@ -635,23 +641,23 @@ mod proto {
         Ok(out)
     }
 
-    /// The directory that `OPEN_PACT_ATTEST_DUMP` names, if set. It is created when missing and
-    /// must be empty, so that the files of two runs cannot mix.
+    /// The directory that `OPEN_PACT_ATTEST_DUMP` names, if set. This run creates it, so it must
+    /// not exist yet: `create_dir` is atomic, so two runs cannot write into one directory.
     fn dump_dir() -> Result<Option<std::path::PathBuf>> {
         let Some(dir) = std::env::var_os("OPEN_PACT_ATTEST_DUMP") else {
             return Ok(None);
         };
         let dir = std::path::PathBuf::from(dir);
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("create dump directory {}", dir.display()))?;
-        let mut entries = std::fs::read_dir(&dir)
-            .with_context(|| format!("read dump directory {}", dir.display()))?;
-        ensure!(
-            entries.next().is_none(),
-            "dump directory {} is not empty: name a new directory so that the files of two runs cannot mix",
-            dir.display()
-        );
-        Ok(Some(dir))
+        match std::fs::create_dir(&dir) {
+            Ok(()) => Ok(Some(dir)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => bail!(
+                "dump directory {} already exists: name a new directory so that the files of two runs cannot mix",
+                dir.display()
+            ),
+            Err(error) => {
+                Err(error).with_context(|| format!("create dump directory {}", dir.display()))
+            }
+        }
     }
 
     fn step(number: &str, title: &str, started: Instant) {

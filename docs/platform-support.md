@@ -136,7 +136,8 @@ cargo run -p open-pact-client --example windows_tpm_attestation -- --ek-cert ek.
 `intermediate.cer` and `root.cer` are the two AIA downloads above; the example checks the
 signatures up to the supplied root, not root trust or revocation. With `OPEN_PACT_ATTEST_DUMP=<dir>`
 the example also writes the claim and its public inputs, and `--verify-dump <dir>` checks them again
-without a TPM. `<dir>` must be empty or missing. `--verify-dump` reports when the stored claim is
+without a TPM. `<dir>` must not exist yet: the run creates it, so two runs cannot share one
+directory. `--verify-dump` reports when the stored claim is
 signed by the supplied AIK, but it does not check that AIK's activation. It exits with 0 only when
 the stored TPM2_Certify verifies with that AIK. The live run exits with an error when it cannot prove
 AIK to device key, or when it cannot delete a key it created.
@@ -146,7 +147,7 @@ AIK to device key, or when it cannot delete a key it created.
 | EK public key (`PCP_EKPUB`) against the EK certificate and the Intel chain | The modulus matched and the chain signatures verified in every run; the last run also compared the exponent. `PCP_EKCERT` did not return a bare DER certificate in the one run that read it, so the example reads the certificate from a file. |
 | AIK: `PCP_KEY_USAGE_POLICY = NCRYPT_PCP_IDENTITY_KEY`, then a 20-byte `PCP_TPM12_IDBINDING` nonce, then finalize | Worked in six runs, 2 to 11 s. Setting the nonce before the usage policy failed in two runs with `TPM_E_KEY_ALREADY_FINALIZED` (`0x80290414`). |
 | AIK binding: restricted signing key, creation certification, nonce | Verified in every run; RSASSA with SHA-1. |
-| MakeCredential on the verifier side for the AIK name under the RSA EK, then `PCP_TPM12_IDACTIVATION` | The TPM released the secret in every run: the AIK sat in the TPM that holds the EK. |
+| MakeCredential on the verifier side for the AIK name under the RSA EK, then `PCP_TPM12_IDACTIVATION` | In each run that reached this step, the TPM released the secret: the AIK sat in the TPM that holds the EK. |
 | Device key with the parameters of `windows_key.rs` | Created in every run. |
 | `NCryptCreateClaim(NCRYPT_CLAIM_AUTHORITY_AND_SUBJECT)` with the AIK | Returned a 1,703-byte claim in five runs. `NCryptVerifyClaim`, called with the AIK handle in three of them, returned 0. The claim does not bind the device key to the AIK, see below. |
 | `TPM2_Certify` by the AIK through the provider's TBS context, as PCPTool does | Failed in three runs: `PCP_PROVIDERMHANDLE` on the provider returned `NTE_NOT_SUPPORTED` (`0x80090029`); the context from the AIK handle gave `TBS_E_INVALID_CONTEXT` (`0x80284004`) in `Tbsip_Submit_Command` in the two runs that tried it. |
@@ -155,11 +156,13 @@ In these runs the claim was a `KAST` container: magic, version 1, platform 2, he
 sizes of three parts. Part 1 is the creation binding of a restricted ECC P-256 signing key, signed
 by that key itself, without a nonce. Part 2 is a `KADS` key attestation: a `TPM2_Certify` structure
 that names the device key and carries the caller's nonce. Its signature matched the part 1 key
-(ECDSA, SHA-1), and that key was a different key in each of the four runs that checked it. Part 3 is the PCP key
+(ECDSA, SHA-1), and that key was a different key in each of the four claims whose signature was checked. Part 3 is the PCP key
 blob of the part 1 key. No part of the claim verified with the activated AIK.
 
-A remote verifier that holds only the AIK public key can check the claim's nonce, the certified key
-name, and the P-256 point (x and y) against the reported device key. It can also check that the
+A remote verifier needs three inputs: the AIK public key, the nonce that the verifier chose, and the
+device public key that the client reports separately. With them it can check the claim's nonce
+against its own nonce, the certified key name, and the P-256 point (x and y) against the reported
+device public key. It can also check that the
 device key has fixedTPM, fixedParent, sensitiveDataOrigin and sign set, and decrypt clear. It cannot
 trust the signature, because the key that made it
 comes from the claim itself, so the claim says nothing about TPM origin. Why `NCryptVerifyClaim`
