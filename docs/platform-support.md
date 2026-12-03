@@ -118,7 +118,8 @@ SHA-256 `2e1b3ba79af56d758be51697621bc4b9e8cee0983db3e749c55eb9b37c6d2ae0`). `ce
 `certutil -verify -urlfetch` ends with `CERT_E_CHAINING`, because the Intel root is in no Windows
 root store, and with `CRYPT_E_REVOCATION_OFFLINE`, because the device CRL
 `CMLEPIDPROD_EK_Device.crl` returns HTTP 403. The platform CRL `EK_Platform.crl` downloads. A
-verifier must pin the vendor root itself, and it cannot check EK revocation for this TPM.
+verifier must pin the vendor root itself. In this attempt the device CRL was not fetched, so the
+EK revocation check through it did not run.
 
 #### Attestation without Microsoft's AIK service
 
@@ -135,8 +136,10 @@ cargo run -p open-pact-client --example windows_tpm_attestation -- --ek-cert ek.
 `intermediate.cer` and `root.cer` are the two AIA downloads above; the example checks the
 signatures up to the supplied root, not root trust or revocation. With `OPEN_PACT_ATTEST_DUMP=<dir>`
 the example also writes the claim and its public inputs, and `--verify-dump <dir>` checks them again
-without a TPM. It exits with an error when it cannot prove AIK to device key, or when it cannot
-delete a key it created.
+without a TPM. `<dir>` must be empty or missing. `--verify-dump` reports when the stored claim is
+signed by the supplied AIK, but it does not check that AIK's activation. It exits with 0 only when
+the stored TPM2_Certify verifies with that AIK. The live run exits with an error when it cannot prove
+AIK to device key, or when it cannot delete a key it created.
 
 | Step | Result |
 | --- | --- |
@@ -155,8 +158,10 @@ that names the device key and carries the caller's nonce. Its signature matched 
 (ECDSA, SHA-1), and that key was a different key in each of the four runs that checked it. Part 3 is the PCP key
 blob of the part 1 key. No part of the claim verified with the activated AIK.
 
-A remote verifier that holds only the AIK public key can check that the claim names the reported
-device key with fixedTPM and no export. It cannot trust the signature, because the key that made it
+A remote verifier that holds only the AIK public key can check the claim's nonce, the certified key
+name, and the P-256 point (x and y) against the reported device key. It can also check that the
+device key has fixedTPM, fixedParent, sensitiveDataOrigin and sign set, and decrypt clear. It cannot
+trust the signature, because the key that made it
 comes from the claim itself, so the claim says nothing about TPM origin. Why `NCryptVerifyClaim`
 returned 0 is not known. The example therefore proves EK to AIK, and it does not prove AIK to
 device key. The measurement stopped after these two ways. An ECC identity key and a TSS stack

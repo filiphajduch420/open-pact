@@ -10,10 +10,10 @@
 //! 3. TPM side: ActivateCredential through the provider (`PCP_TPM12_IDACTIVATION`). The TPM
 //!    releases the secret only when the AIK with that exact name sits in the TPM that holds the EK.
 //! 4. TPM side: it creates a non-exportable ECDSA P-256 machine key with the parameters of
-//!    `windows_key.rs` and certifies it with the AIK through `NCryptCreateClaim`.
+//!    `windows_key.rs` and passes the AIK handle to `NCryptCreateClaim` to certify it.
 //! 5. Verifier side: it checks the claim: nonce, key name, key attributes, the exported public
-//!    key, and which key the signature matches. Only a signature by the activated AIK makes the
-//!    certify structure TPM-generated for the verifier.
+//!    key, and which key the signature matches. The signer is identified afterwards. Only a
+//!    signature by the activated AIK makes the certify structure TPM-generated for the verifier.
 //! 6. It deletes both keys, also after a failure.
 //!
 //! Run it from an elevated PowerShell prompt on Windows with a TPM 2.0 (`--ek-ca` and
@@ -29,14 +29,14 @@
 //! `--ek-ca` and `--ek-root` add a signature check of the vendor chain (download them from the AIA
 //! URLs of the EK certificate); the example prints the SHA-256 of the root so that the reader can
 //! compare it with a pinned value. With `OPEN_PACT_ATTEST_DUMP=DIR`, it writes the claim and its
-//! public inputs to `DIR`, and `--verify-dump DIR` checks them again without a TPM. It changes
-//! nothing in the client and sends nothing over the network.
+//! public inputs to `DIR`, which must be empty or missing. `--verify-dump DIR` checks them again
+//! without a TPM. It changes nothing in the client and sends nothing over the network.
 //!
-//! In the measured runs (Windows 11 build 26300, Intel PTT) steps 1 to 5 proved EK -> AIK. The claim
-//! named the device key, but its signature matched only a key carried in the claim, a different
-//! one in each run, not the AIK; `TPM2_Certify` through the provider's TBS context was not
-//! available. The example then exits with an error that says so. See docs/platform-support.md,
-//! "Measured TPM results".
+//! In the measured runs (Windows 11 build 26300, Intel PTT) steps 1 to 5 proved EK -> AIK. The run
+//! then passed the AIK handle to `NCryptCreateClaim`. In the four runs that checked it, the claim's
+//! signature matched a key carried in the claim, not the AIK, and that key differed between runs.
+//! `TPM2_Certify` through the provider's TBS context was not available. The example then exits with
+//! an error that says so. See docs/platform-support.md, "Measured TPM results".
 
 #[cfg(not(windows))]
 fn main() {
@@ -104,11 +104,18 @@ mod proto {
         handle: NHandle,
         finalized: bool,
     }
+    /// What `NKey::delete` did with a key.
+    enum Removal {
+        /// The key was never finalized, so the provider never stored it. Only the handle was freed.
+        HandleFreed,
+        /// NCryptDeleteKey deleted the stored key.
+        Deleted,
+    }
     impl NKey {
-        fn delete(self) -> Result<()> {
+        fn delete(self) -> Result<Removal> {
             // A key that was never finalized was never stored; freeing the handle drops it.
             if !self.finalized {
-                return Ok(());
+                return Ok(Removal::HandleFreed);
             }
             // The Platform Crypto Provider rejects NCRYPT_SILENT_FLAG here with NTE_BAD_FLAGS
             // (0x80090009) on the measured TPM; flags 0 deletes the key.
@@ -117,7 +124,8 @@ mod proto {
             if status == 0 {
                 std::mem::forget(self.handle);
             }
-            hr(status, &format!("NCryptDeleteKey {}", self.name))
+            hr(status, &format!("NCryptDeleteKey {}", self.name))?;
+            Ok(Removal::Deleted)
         }
     }
 
@@ -131,7 +139,10 @@ mod proto {
             for key in self.0.drain(..).rev() {
                 let name = key.name.clone();
                 match key.delete() {
-                    Ok(()) => report(&format!("[ok] deleted {name}")),
+                    Ok(Removal::HandleFreed) => report(&format!(
+                        "[ok] released the handle of {name}; the provider never stored it"
+                    )),
+                    Ok(Removal::Deleted) => report(&format!("[ok] deleted {name}")),
                     Err(error) => {
                         report(&format!("[!!] could not delete {name}: {error:#}"));
                         failed.push(name);
@@ -390,14 +401,13 @@ mod proto {
         Ok((modulus, exponent))
     }
 
-    /// An RSA public exponent as a number; a TPM writes 0 for the default 65537.
+    /// An RSA public exponent as a number, read as it is stored.
     fn rsa_exponent(bytes: &[u8]) -> Result<u64> {
         let bytes = trim(bytes);
         ensure!(bytes.len() <= 8, "RSA exponent is too long");
-        let value = bytes
+        Ok(bytes
             .iter()
-            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
-        Ok(if value == 0 { 65537 } else { value })
+            .fold(0u64, |value, byte| (value << 8) | u64::from(*byte)))
     }
 
     fn trim(bytes: &[u8]) -> &[u8] {
@@ -480,7 +490,11 @@ mod proto {
                     r.u16()?;
                 }
                 r.u16()?; // keyBits
-                let exponent = r.u32()?;
+                // A TPM writes 0 for the default exponent 65537.
+                let exponent = match r.u32()? {
+                    0 => 65537,
+                    value => value,
+                };
                 Unique::Rsa {
                     exponent,
                     modulus: r.tpm2b()?.to_vec(),
@@ -576,7 +590,7 @@ mod proto {
             };
             (r.tpm2b()?, vec![candidate])
         };
-        let exponent = rsa_exponent(&exponent.to_be_bytes())?.to_be_bytes();
+        let exponent = exponent.to_be_bytes();
         let key = ring::signature::RsaPublicKeyComponents {
             n: modulus.as_slice(),
             e: trim(&exponent),
@@ -619,6 +633,25 @@ mod proto {
             }
         }
         Ok(out)
+    }
+
+    /// The directory that `OPEN_PACT_ATTEST_DUMP` names, if set. It is created when missing and
+    /// must be empty, so that the files of two runs cannot mix.
+    fn dump_dir() -> Result<Option<std::path::PathBuf>> {
+        let Some(dir) = std::env::var_os("OPEN_PACT_ATTEST_DUMP") else {
+            return Ok(None);
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("create dump directory {}", dir.display()))?;
+        let mut entries = std::fs::read_dir(&dir)
+            .with_context(|| format!("read dump directory {}", dir.display()))?;
+        ensure!(
+            entries.next().is_none(),
+            "dump directory {} is not empty: name a new directory so that the files of two runs cannot mix",
+            dir.display()
+        );
+        Ok(Some(dir))
     }
 
     fn step(number: &str, title: &str, started: Instant) {
@@ -691,6 +724,7 @@ mod proto {
     }
 
     fn attest(provider: &NHandle, args: &Args, keys: &mut Keys) -> Result<()> {
+        let dump = dump_dir()?;
         let platform = get_prop(
             provider.0,
             NCRYPT_PCP_PLATFORM_TYPE_PROPERTY,
@@ -952,8 +986,7 @@ mod proto {
             &format!("NCryptCreateClaim returned {} bytes", claim.len()),
             started,
         );
-        if let Some(dir) = std::env::var_os("OPEN_PACT_ATTEST_DUMP") {
-            let dir = std::path::PathBuf::from(dir);
+        if let Some(dir) = &dump {
             std::fs::write(dir.join("claim.bin"), &claim)?;
             std::fs::write(dir.join("claim-nonce.bin"), &claim_nonce)?;
             std::fs::write(dir.join("aik-public.bin"), aik_area)?;
@@ -1009,8 +1042,7 @@ mod proto {
         let certify_nonce = random(32)?;
         let certified = match tpm2_certify(provider.0, device, aik, &certify_nonce) {
             Ok((attest, signature)) => {
-                if let Some(dir) = std::env::var_os("OPEN_PACT_ATTEST_DUMP") {
-                    let dir = std::path::PathBuf::from(dir);
+                if let Some(dir) = &dump {
                     std::fs::write(dir.join("certify-attest.bin"), &attest)?;
                     std::fs::write(dir.join("certify-signature.bin"), &signature)?;
                     std::fs::write(dir.join("certify-nonce.bin"), &certify_nonce)?;
@@ -1409,9 +1441,8 @@ mod proto {
             &device_blob,
         )?;
         match &claim.signer {
-            Signer::Aik(_) => println!(
-                "[ok] stored claim verifies with {}: TPM-generated certify of the device key",
-                claim.signer
+            Signer::Aik(hash) => println!(
+                "[ok] stored claim is signed by the supplied AIK (RSASSA {hash}); check the AIK activation separately"
             ),
             Signer::ClaimKey { .. } => println!(
                 "[--] stored claim names the device key (nonce, name, P-256 point, attributes), but its signature matches {}",
@@ -1424,10 +1455,16 @@ mod proto {
             "certify-signature.bin",
             "certify-nonce.bin",
         ];
-        let present = certify
-            .iter()
-            .filter(|name| dir.join(name).exists())
-            .count();
+        let mut present = 0;
+        for name in certify {
+            if dir
+                .join(name)
+                .try_exists()
+                .with_context(|| format!("check {name}"))?
+            {
+                present += 1;
+            }
+        }
         let certified = match present {
             0 => {
                 println!("[--] no stored TPM2_Certify");
@@ -1450,9 +1487,10 @@ mod proto {
                 certify.join(", ")
             ),
         };
+        // The AIK activation is not in the dump, so a signature by the AIK alone never passes.
         ensure!(
-            matches!(claim.signer, Signer::Aik(_)) || certified,
-            "AIK -> device key not proven by the stored files"
+            certified,
+            "AIK -> device key not proven by the stored files: no stored TPM2_Certify verifies with the AIK"
         );
         Ok(())
     }
